@@ -1,0 +1,39 @@
+{
+  "name": "@enveloped/relay",
+  "version": "0.1.0",
+  "description": "Enveloped alias relay: forwards mail for disposable aliases and sends outbound mail as the alias, hiding the owner's real address and server.",
+  "license": "MIT",
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./relay": "./dist/relay.js",
+    "./smtp": "./dist/smtp.js",
+    "./db": "./dist/db.js",
+    "./deliver": "./dist/deliver.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@enveloped/core": "workspace:*",
+    "@fastify/cors": "^10.0.0",
+    "better-sqlite3": "^11.5.0",
+    "fastify": "^5.0.0",
+    "mailparser": "^3.7.1",
+    "nodemailer": "^6.9.16",
+    "smtp-server": "^3.13.6"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.11",
+    "@types/mailparser": "^3.4.5",
+    "@types/node": "^22.0.0",
+    "@types/nodemailer": "^6.4.16",
+    "@types/smtp-server": "^3.5.10",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

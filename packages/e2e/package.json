@@ -1,0 +1,22 @@
+{
+  "name": "@enveloped/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "In-process end-to-end test: two apps, two mail servers, one relay, real SMTP hops.",
+  "type": "module",
+  "scripts": {
+    "build": "echo 'nothing to build'",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@enveloped/app": "workspace:*",
+    "@enveloped/core": "workspace:*",
+    "@enveloped/relay": "workspace:*",
+    "@types/node": "^22.0.0",
+    "@types/smtp-server": "^3.5.10",
+    "smtp-server": "^3.13.6",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
