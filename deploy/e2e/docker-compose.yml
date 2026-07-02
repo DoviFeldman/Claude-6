@@ -1,0 +1,57 @@
+# End-to-end proving ground: two people ("Alice" and "Bob") on two separate
+# mail servers, one alias relay between them. Run ./run-e2e.sh from this
+# directory — it drives both sides like two browsers and asserts encrypted
+# messages flow through aliases in both directions, including a burn+rotate.
+#
+# GreenMail stands in for each person's self-hosted mail server (any
+# IMAP/SMTP server works; the app only speaks standard protocols).
+services:
+  mail-alice:
+    image: greenmail/standalone:2.1.3
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled
+
+  mail-bob:
+    image: greenmail/standalone:2.1.3
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.smtp -Dgreenmail.setup.test.imap
+        -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.auth.disabled
+
+  relay:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    command: node packages/relay/dist/index.js
+    environment:
+      RELAY_DOMAIN: relay.test
+      RELAY_DATA_DIR: /data
+      # No public DNS here: pin each domain to its container. Mail addressed
+      # to the relay's own domain loops back into its inbound SMTP, which is
+      # exactly what happens when both parties use the same relay.
+      RELAY_ROUTES: >-
+        alice-server.test=smtp://mail-alice:3025,bob-server.test=smtp://mail-bob:3025,relay.test=smtp://relay:2525
+    ports:
+      - "18825:8825"
+
+  app-alice:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    command: node packages/app/dist/server/index.js
+    environment:
+      APP_DATA_DIR: /data
+    ports:
+      - "18791:8787"
+
+  app-bob:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    command: node packages/app/dist/server/index.js
+    environment:
+      APP_DATA_DIR: /data
+    ports:
+      - "18792:8787"

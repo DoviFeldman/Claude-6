@@ -5,6 +5,13 @@
   "license": "MIT",
   "type": "module",
   "main": "dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./relay": "./dist/relay.js",
+    "./smtp": "./dist/smtp.js",
+    "./db": "./dist/db.js",
+    "./deliver": "./dist/deliver.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",

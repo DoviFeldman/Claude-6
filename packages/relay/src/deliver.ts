@@ -30,9 +30,44 @@ export interface DkimConfig {
 }
 
 export function smarthostDeliver(smtpUrl: string, dkim?: DkimConfig): Deliver {
-  const transport = nodemailer.createTransport(smtpUrl, dkim ? { dkim } : undefined);
+  const url = new URL(smtpUrl);
+  const options: SMTPTransport.Options = {
+    host: url.hostname,
+    port: url.port ? Number(url.port) : url.protocol === 'smtps:' ? 465 : 25,
+    secure: url.protocol === 'smtps:',
+    ...(url.username
+      ? { auth: { user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) } }
+      : {}),
+    // Opportunistic STARTTLS with lax verification, the standard posture for
+    // MTA-style hops (smarthosts and lab MTAs routinely have self-signed certs).
+    tls: { rejectUnauthorized: false },
+    ...(dkim ? { dkim } : {}),
+  };
+  const transport = nodemailer.createTransport(options);
   return async (mail) => {
     await transport.sendMail(mail);
+  };
+}
+
+/**
+ * Static routing: send mail for specific domains to fixed SMTP endpoints,
+ * everything else to a fallback. For lab networks and self-contained
+ * deployments where public MX lookups don't apply.
+ * Route format: "alice.test=smtp://mail-a:3025,bob.test=smtp://mail-b:3025"
+ */
+export function routedDeliver(routesSpec: string, fallback: Deliver): Deliver {
+  const routes = new Map<string, Deliver>();
+  for (const entry of routesSpec.split(',')) {
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) throw new Error(`Bad route entry: ${trimmed}`);
+    routes.set(trimmed.slice(0, eq).toLowerCase(), smarthostDeliver(trimmed.slice(eq + 1)));
+  }
+  return async (mail) => {
+    const domain = mail.to.split('@')[1]?.toLowerCase();
+    const route = domain ? routes.get(domain) : undefined;
+    await (route ?? fallback)(mail);
   };
 }
 

@@ -11,7 +11,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openRelayDb } from './db.js';
-import { directDeliver, smarthostDeliver, type DkimConfig } from './deliver.js';
+import { directDeliver, routedDeliver, smarthostDeliver, type DkimConfig } from './deliver.js';
 import { createRelayApp } from './relay.js';
 import { createInboundServer } from './smtp.js';
 
@@ -36,9 +36,14 @@ const dkim: DkimConfig | undefined =
     : undefined;
 
 const db = openRelayDb(join(dataDir, 'relay.sqlite'));
-const deliver = process.env.RELAY_SMTP_URL
+const baseDeliver = process.env.RELAY_SMTP_URL
   ? smarthostDeliver(process.env.RELAY_SMTP_URL, dkim)
   : directDeliver(dkim);
+// RELAY_ROUTES pins specific recipient domains to fixed SMTP endpoints
+// (lab networks, private federations); everything else uses baseDeliver.
+const deliver = process.env.RELAY_ROUTES
+  ? routedDeliver(process.env.RELAY_ROUTES, baseDeliver)
+  : baseDeliver;
 
 const app = createRelayApp({ domain, db, deliver });
 const inbound = createInboundServer({ domain, db, deliver });

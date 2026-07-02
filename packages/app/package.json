@@ -4,6 +4,11 @@
   "description": "Enveloped self-hosted client: bridges your own mailbox to a chat UI, with all encryption done in the browser.",
   "license": "MIT",
   "type": "module",
+  "exports": {
+    "./api": "./dist/server/api.js",
+    "./db": "./dist/server/db.js",
+    "./mail": "./dist/server/mail.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.ui.json --noEmit",

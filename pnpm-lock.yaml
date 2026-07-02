@@ -97,6 +97,33 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(@types/node@22.20.0)
 
+  packages/e2e:
+    devDependencies:
+      '@enveloped/app':
+        specifier: workspace:*
+        version: link:../app
+      '@enveloped/core':
+        specifier: workspace:*
+        version: link:../core
+      '@enveloped/relay':
+        specifier: workspace:*
+        version: link:../relay
+      '@types/node':
+        specifier: ^22.0.0
+        version: 22.20.0
+      '@types/smtp-server':
+        specifier: ^3.5.10
+        version: 3.5.13
+      smtp-server:
+        specifier: ^3.13.6
+        version: 3.19.1
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@22.20.0)
+
   packages/relay:
     dependencies:
       '@enveloped/core':
