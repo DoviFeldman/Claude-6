@@ -86,6 +86,13 @@ export interface WirePayload {
   from: string;
   /** base64url(nonce || ciphertext) of the JSON envelope. */
   data: string;
+  /**
+   * Full sender public key, included only on handshake messages (replies to
+   * invites), where the recipient doesn't know the sender's key yet.
+   * Trust-on-first-use: decryption authenticates the payload against this
+   * key, proving the sender holds it.
+   */
+  senderKey?: string;
 }
 
 export const WIRE_HEADER = 'X-Enveloped';
@@ -96,11 +103,13 @@ export function sealEnvelope(
   envelope: Envelope,
   recipientPublicKey: string,
   sender: Identity,
+  opts?: { includeSenderKey?: boolean },
 ): WirePayload {
   return {
     enveloped: 1,
     from: keyFingerprint(sender.publicKey),
     data: encryptTo(JSON.stringify(envelope), recipientPublicKey, sender),
+    ...(opts?.includeSenderKey ? { senderKey: sender.publicKey } : {}),
   };
 }
 
@@ -135,7 +144,12 @@ export function parseWirePayload(text: string): WirePayload | null {
     if (typeof parsed !== 'object' || parsed === null) return null;
     const p = parsed as Record<string, unknown>;
     if (p.enveloped !== 1 || typeof p.from !== 'string' || typeof p.data !== 'string') return null;
-    return { enveloped: 1, from: p.from, data: p.data };
+    return {
+      enveloped: 1,
+      from: p.from,
+      data: p.data,
+      ...(typeof p.senderKey === 'string' ? { senderKey: p.senderKey } : {}),
+    };
   } catch {
     return null;
   }

@@ -7,6 +7,7 @@
  * from it or deactivate it.
  */
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import cors from '@fastify/cors';
 import {
   RELAY_AUTH_HEADER,
   WIRE_HEADER,
@@ -42,6 +43,15 @@ async function authenticate(req: RawBodyRequest): Promise<RelayAuth | null> {
 export function createRelayApp(config: RelayConfig): FastifyInstance {
   const { domain, db, deliver } = config;
   const app = Fastify({ logger: false });
+
+  // The Enveloped app calls this API straight from the browser (that's where
+  // the signing key lives), so cross-origin requests are the normal case.
+  // Auth is per-request signatures, not cookies, so a permissive origin is safe.
+  void app.register(cors, {
+    origin: true,
+    allowedHeaders: ['content-type', RELAY_AUTH_HEADER],
+    methods: ['GET', 'POST', 'DELETE'],
+  });
 
   // Keep the exact raw body around: signatures are made over the raw string.
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {

@@ -108,6 +108,23 @@ describe('envelopes + wire format', () => {
     }
   });
 
+  it('carries the sender key on handshake payloads (trust-on-first-use)', () => {
+    const alice = generateIdentity();
+    const bob = generateIdentity(); // bob is the inviter; alice replies to his invite
+    const env = makeControlEnvelope({
+      action: 'handshake',
+      publicKey: alice.publicKey,
+      name: 'Alice',
+      address: 'amber-wren-1@relay.example',
+    });
+    const wire = sealEnvelope(env, bob.publicKey, alice, { includeSenderKey: true });
+    const parsed = parseWirePayload(serializeWirePayload(wire));
+    expect(parsed?.senderKey).toBe(alice.publicKey);
+    // Bob doesn't know alice's key; he uses the one in the payload.
+    const opened = openEnvelope(parsed!, parsed!.senderKey!, bob);
+    expect(opened).toEqual(env);
+  });
+
   it('ignores non-enveloped email bodies', () => {
     expect(parseWirePayload('just a normal email')).toBeNull();
     expect(parseWirePayload('{"some":"json"}')).toBeNull();
