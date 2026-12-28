@@ -30,18 +30,20 @@ Email is the only messaging substrate that is truly federated, self-hostable, an
 
 ## Quick start
 
+You need [Docker](https://docs.docker.com/get-docker/), a mailbox, and the address of a relay (a friend's, or [your own](docs/SELF-HOSTING.md#hosting-a-relay)).
+
 ```bash
-pnpm install
-pnpm -r build
-
-# the relay (on a machine with a neutral domain pointed at it)
-RELAY_DOMAIN=relay.example.net node packages/relay/dist/index.js
-
-# your app (next to your mailbox credentials, for your eyes only)
-node packages/app/dist/server/index.js   # then open http://localhost:8787
+git clone https://github.com/DoviFeldman/claude-6 && cd claude-6
+docker compose up -d        # then open http://localhost:8787
 ```
 
-The app's onboarding wizard walks through: display name → passphrase (encrypts your key; unrecoverable by design) → your mailbox's IMAP/SMTP details → relay URL. Then hit **Invite**, hand the link to a friend over any channel you trust, and you're chatting.
+The setup wizard asks for a display name and passphrase, your mailbox, and the relay. It fills in the mail server settings for you where it can, and tests them before you continue. Then hit **Invite**, hand the invite to a friend over any channel you trust, and you're chatting.
+
+Your passphrase is also your login, and it cannot be recovered.
+
+- **Use it from anywhere, over HTTPS:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md#reaching-it-from-anywhere-https)
+- **Host a relay:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md#hosting-a-relay)
+- **Without Docker** (Node 20+ and pnpm): `pnpm install && pnpm -r build && node packages/app/dist/server/index.js`
 
 Works with any standard mail server — your own (Maddy, Mailcow, Postfix…) or even a hosted mailbox, since it only ever stores ciphertext. See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 

@@ -6,15 +6,64 @@ server from scratch — the app speaks standard IMAP/SMTP to any mailbox.
 
 ## Hosting your app
 
-The app is single-user. Its backend holds your mailbox credentials and your
-ciphertext history, so treat it like your mailbox: bind it to localhost/VPN
-or put it behind your reverse proxy's auth. HTTPS is required in practice
-(browser crypto + clipboard need a secure context).
+```bash
+docker compose up -d        # then open http://localhost:8787
+```
+
+Only this computer can connect. Your identity, history and mailbox password
+live in the `app-data` volume: back it up, and note that
+`docker compose down -v` deletes it.
+
+### Reaching it from anywhere (HTTPS)
+
+Point a domain at the server, open ports 80 and 443, then:
+
+```bash
+echo "APP_DOMAIN=chat.example.com" > .env
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+docker compose logs app     # shows the setup code
+```
+
+Certificates are obtained and renewed automatically. First-time setup asks
+for the setup code, so nobody else can claim your app before you do. The code
+changes each time the app restarts, until setup is done.
+
+### Without Docker
 
 ```bash
 pnpm install && pnpm -r build
-APP_PORT=8787 APP_DATA_DIR=/var/lib/enveloped node packages/app/dist/server/index.js
+APP_DATA_DIR=/var/lib/enveloped node packages/app/dist/server/index.js
 ```
+
+| Variable | Default | |
+|---|---|---|
+| `APP_PORT` | `8787` | |
+| `APP_HOST` | `127.0.0.1` | Address to listen on. Use a reverse proxy with HTTPS for anything else. |
+| `APP_DATA_DIR` | `./data` | |
+| `APP_SETUP_CODE` | random unless on localhost | Printed at startup. `off` disables it. |
+| `APP_TRUST_PROXY` | | `1` behind a reverse proxy that sets `X-Forwarded-*`. |
+| `APP_ALLOW_INSECURE_MAIL` | | `1` accepts self-signed or missing encryption on your mail server. |
+
+### Login
+
+Your passphrase is also your login. The browser derives a separate login key
+from it, so the server never sees the passphrase or anything that can open
+your identity. Setup can only run once; to start over, delete the data
+directory or volume, which destroys your identity and history.
+
+### Upgrading from a version without login
+
+- The next time you unlock, login is switched on. Do this soon after upgrading.
+- Messages that older versions skipped are picked up again if they are still
+  in your inbox.
+- The app now listens on localhost only. Set `APP_HOST` if you relied on
+  reaching it from other machines.
+- Mail servers now need a valid certificate. If yours is self-signed, set
+  `APP_ALLOW_INSECURE_MAIL=1`.
+- The Docker image no longer runs as root. If you mounted a data volume, run
+  once: `docker run --rm -u root -v YOUR_VOLUME:/data IMAGE chown -R node:node /data`
+
+### Your mailbox
 
 Point the onboarding wizard at your mailbox:
 
@@ -34,35 +83,55 @@ A relay is a small service on a **neutral domain** — one that isn't "you".
 Run it for your friends, your community, your readers. The more people share
 a relay domain, the less any single alias says about anyone.
 
+You need a server with a public IP address, a domain for it, and ports 25, 80
+and 443 open.
+
 ```bash
-RELAY_DOMAIN=relay.example.net \
-RELAY_HTTP_PORT=8825 \
-RELAY_SMTP_PORT=25 \
-RELAY_DATA_DIR=/var/lib/enveloped-relay \
-DKIM_SELECTOR=env DKIM_PRIVATE_KEY="$(cat dkim-private.pem)" \
-node packages/relay/dist/index.js
+cd deploy/relay
+echo "RELAY_DOMAIN=relay.example.net" > .env
+docker compose run --rm relay node packages/relay/dist/setup-dns.js
+docker compose up -d
 ```
+
+`setup-dns` creates the relay's DKIM key, prints the exact DNS records to add,
+and checks each of them, along with whether outgoing port 25 is open. Run it
+again after changing DNS until everything has a ✓. If the relay was already
+running when the key was created, restart it.
 
 ### DNS you need
 
 | Record | Value | Why |
 |---|---|---|
-| `MX relay.example.net` | the relay host | inbound alias mail |
-| `A/AAAA` + matching **rDNS/PTR** | the relay host | big providers drop mismatches |
-| `TXT` SPF: `v=spf1 a -all` | | authorizes the relay to send as its domain |
+| `A/AAAA relay.example.net` | the relay host | where the relay is |
+| matching **PTR** (reverse DNS) | `relay.example.net` | big providers drop mismatches; set it at your hosting provider |
+| `MX relay.example.net` | `10 relay.example.net` | inbound alias mail |
+| `TXT` SPF | `v=spf1 a -all` | authorizes the relay to send as its domain |
 | `TXT env._domainkey` | your DKIM public key | signs outbound alias mail |
-| `TXT _dmarc`: `v=DMARC1; p=quarantine` | | completes the trust picture |
+| `TXT _dmarc` | `v=DMARC1; p=quarantine` | completes the trust picture |
 
-Generate a DKIM key with `openssl genrsa -out dkim-private.pem 2048` and
-publish the public half. Port 25 outbound must be open (many VPSes block it
-until asked). These four records are the difference between "delivered" and
-"spam-foldered" — do all of them.
+Many hosting providers block outgoing port 25 until you ask. These records are
+the difference between "delivered" and "spam-foldered", so do all of them.
+
+Anyone who can reach a relay can create aliases on it and send mail through
+it. There are no accounts or sending limits yet, so share its address with
+people you trust.
+
+### Without Docker
+
+```bash
+export RELAY_DOMAIN=relay.example.net RELAY_DATA_DIR=/var/lib/enveloped-relay
+node packages/relay/dist/setup-dns.js
+RELAY_SMTP_PORT=25 node packages/relay/dist/index.js   # HTTP API on port 8825
+```
+
+Put a reverse proxy with HTTPS in front of port 8825.
 
 ### Delivery modes
 
 - Default: direct-to-MX (the relay resolves recipients' MX records itself).
 - `RELAY_SMTP_URL=smtp://127.0.0.1:25` — hand everything to a local MTA or
-  provider smarthost instead.
+  provider smarthost instead. If the URL contains a password, the server must
+  offer TLS with a valid certificate (`RELAY_ALLOW_INSECURE_SMTP=1` to override).
 - `RELAY_ROUTES="alice.lan=smtp://10.0.0.5:25,…"` — pin domains to fixed
   endpoints for lab/private networks (see `deploy/e2e` for a working
   example).
@@ -73,13 +142,6 @@ One SQLite table: alias → destination + owner public key. No message
 content is ever stored; mail streams through. Operators should still treat
 the alias table as sensitive — it *is* the alias→mailbox mapping (see
 THREAT-MODEL.md).
-
-## Docker
-
-`deploy/Dockerfile` builds the whole workspace; run
-`node packages/relay/dist/index.js` or `node packages/app/dist/server/index.js`
-as the container command (see `deploy/e2e/docker-compose.yml` for a complete
-wired-together example with two mail servers and a relay).
 
 ## The full local demo
 

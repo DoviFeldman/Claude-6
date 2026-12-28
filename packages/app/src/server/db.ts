@@ -1,4 +1,8 @@
 import Database from 'better-sqlite3';
+import { keyFingerprint } from '@enveloped/core';
+
+/** Bounds what strangers who learn an alias can make us store. */
+const MAX_UNMATCHED = 2000;
 
 export interface ContactRow {
   id: number;
@@ -62,6 +66,11 @@ export interface AppDb {
   listPending(): PendingRow[];
   insertPending(payload: string, receivedAlias: string | null, messageId: string | null): boolean;
   deletePending(id: number): boolean;
+  /**
+   * Hold a message whose sender isn't a contact yet. It moves into the
+   * conversation as soon as a contact with that key fingerprint exists.
+   */
+  insertUnmatched(senderFingerprint: string, payload: string, messageId: string | null): boolean;
   close(): void;
 }
 
@@ -100,6 +109,14 @@ export function openAppDb(path: string): AppDb {
       message_id TEXT UNIQUE,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
     );
+    CREATE TABLE IF NOT EXISTS unmatched (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_fp TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      message_id TEXT UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_unmatched_fp ON unmatched(sender_fp);
   `);
 
   const stmts = {
@@ -129,7 +146,23 @@ export function openAppDb(path: string): AppDb {
       'INSERT OR IGNORE INTO pending (payload, received_alias, message_id) VALUES (?, ?, ?)',
     ),
     deletePending: db.prepare('DELETE FROM pending WHERE id = ?'),
+    insertUnmatched: db.prepare(
+      'INSERT OR IGNORE INTO unmatched (sender_fp, payload, message_id) VALUES (?, ?, ?)',
+    ),
+    trimUnmatched: db.prepare(
+      'DELETE FROM unmatched WHERE id NOT IN (SELECT id FROM unmatched ORDER BY id DESC LIMIT ?)',
+    ),
+    claimUnmatched: db.prepare(`
+      INSERT OR IGNORE INTO messages (contact_id, direction, payload, message_id, created_at)
+      SELECT ?, 'in', payload, message_id, created_at FROM unmatched WHERE sender_fp = ? ORDER BY id
+    `),
+    clearUnmatched: db.prepare('DELETE FROM unmatched WHERE sender_fp = ?'),
   };
+
+  const claimUnmatched = db.transaction((contactId: number, fingerprint: string) => {
+    stmts.claimUnmatched.run(contactId, fingerprint);
+    stmts.clearUnmatched.run(fingerprint);
+  });
 
   return {
     getSetting: (key) => (stmts.getSetting.get(key) as { value: string } | undefined)?.value,
@@ -148,7 +181,9 @@ export function openAppDb(path: string): AppDb {
         ourAliasAddress: c.ourAliasAddress ?? null,
         relayUrl: c.relayUrl ?? null,
       });
-      return stmts.getContactByPubkey.get(c.pubkey) as ContactRow;
+      const contact = stmts.getContactByPubkey.get(c.pubkey) as ContactRow;
+      claimUnmatched(contact.id, keyFingerprint(c.pubkey));
+      return contact;
     },
     updateContact: (id, fields) => {
       const map: Record<string, string> = {
@@ -176,6 +211,11 @@ export function openAppDb(path: string): AppDb {
     listPending: () => stmts.listPending.all() as PendingRow[],
     insertPending: (payload, receivedAlias, messageId) =>
       stmts.insertPending.run(payload, receivedAlias, messageId).changes > 0,
+    insertUnmatched: (senderFingerprint, payload, messageId) => {
+      const added = stmts.insertUnmatched.run(senderFingerprint, payload, messageId).changes > 0;
+      if (added) stmts.trimUnmatched.run(MAX_UNMATCHED);
+      return added;
+    },
     deletePending: (id) => stmts.deletePending.run(id).changes > 0,
     close: () => db.close(),
   };

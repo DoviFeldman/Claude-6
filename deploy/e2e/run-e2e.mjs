@@ -10,7 +10,7 @@ import {
   decodeInvite,
   encodeInvite,
   generateIdentity,
-  lockIdentity,
+  lockIdentityWithLogin,
   makeControlEnvelope,
   makeRelayAuthHeader,
   makeTextEnvelope,
@@ -34,12 +34,19 @@ function assert(cond, label) {
   }
 }
 
+const cookies = new Map();
+
 async function http(base, method, path, body) {
   const res = await fetch(base + path, {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+    headers: {
+      ...(cookies.has(base) ? { cookie: cookies.get(base) } : {}),
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+  const setCookie = res.headers.get('set-cookie');
+  if (setCookie) cookies.set(base, setCookie.split(';')[0]);
   const text = await res.text();
   if (!res.ok) throw new Error(`${method} ${base}${path} -> ${res.status}: ${text}`);
   return text ? JSON.parse(text) : null;
@@ -95,20 +102,41 @@ function mailbox(address, host) {
     address,
     imap: { host, port: 3143, secure: false, user: address, pass: 'pass' },
     smtp: { host, port: 3025, secure: false, user: address, pass: 'pass' },
+    allowInsecure: true, // GreenMail speaks plaintext
   };
 }
 
+const aliceLock = lockIdentityWithLogin(alice, 'alice-pin');
+const bobLock = lockIdentityWithLogin(bob, 'bob-pin');
+const tested = await http(APP_ALICE, 'POST', '/api/test-mailbox', mailbox('alice@alice-server.test', 'mail-alice'));
+assert(tested.imap.ok && tested.smtp.ok, 'connection test passes for a working mailbox');
+const strict = await http(APP_ALICE, 'POST', '/api/test-mailbox', {
+  ...mailbox('alice@alice-server.test', 'mail-alice'),
+  allowInsecure: false,
+});
+assert(!strict.imap.ok && !strict.smtp.ok, 'an unencrypted mail server is refused by default');
+
 await http(APP_ALICE, 'POST', '/api/setup', {
   profile: { name: 'Alice', defaultRelayUrl: RELAY },
-  lockedIdentity: lockIdentity(alice, 'alice-pin'),
+  lockedIdentity: aliceLock.locked,
+  loginKey: aliceLock.loginKey,
   mailbox: mailbox('alice@alice-server.test', 'mail-alice'),
 });
 await http(APP_BOB, 'POST', '/api/setup', {
   profile: { name: 'Bob', defaultRelayUrl: RELAY },
-  lockedIdentity: lockIdentity(bob, 'bob-pin'),
+  lockedIdentity: bobLock.locked,
+  loginKey: bobLock.loginKey,
   mailbox: mailbox('bob@bob-server.test', 'mail-bob'),
 });
 console.log('  ✓ both apps configured against their own mail servers');
+const stranger = await fetch(`${APP_ALICE}/api/contacts`);
+assert(stranger.status === 401, 'the app refuses requests without a login');
+const takeover = await fetch(`${APP_ALICE}/api/setup`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: '{}',
+});
+assert(takeover.status === 409, 'setup cannot be run again');
 
 console.log('— Alice creates an invite —');
 const aliceAlias = (await relayCall(alice, 'POST', '/api/aliases', {
@@ -158,6 +186,16 @@ assert(hsEnv.type === 'control' && hsEnv.control.action === 'handshake', 'handsh
 assert(hsEnv.control.publicKey === bob.publicKey, 'handshake carries bob\'s real key');
 assert(pendingItem.receivedAlias === aliceAlias.address, 'app knows which alias received it');
 
+// Alice's browser hasn't processed the handshake yet; Bob is already writing.
+const early = makeTextEnvelope('sent before you knew me');
+await relayCall(bob, 'POST', '/api/send', {
+  fromLocalpart: bobAlias.localpart,
+  to: parsedInvite.address,
+  payload: serializeWirePayload(sealEnvelope(early, alice.publicKey, bob)),
+});
+await new Promise((r) => setTimeout(r, 2000));
+await http(APP_ALICE, 'POST', '/api/sync');
+
 const aliceContact = await http(APP_ALICE, 'POST', '/api/contacts', {
   pubkey: hsEnv.control.publicKey,
   name: hsEnv.control.name,
@@ -167,6 +205,11 @@ const aliceContact = await http(APP_ALICE, 'POST', '/api/contacts', {
   relayUrl: RELAY,
 });
 await http(APP_ALICE, 'DELETE', `/api/pending/${pendingItem.id}`);
+const first = (await http(APP_ALICE, 'GET', `/api/contacts/${aliceContact.id}/messages`)).messages;
+assert(
+  first.length === 1 && openEnvelope(first[0].payload, bob.publicKey, alice).body === early.body,
+  'a message that arrived before the contact existed is kept',
+);
 
 console.log('— Alice → Bob, encrypted, via aliases —');
 const msg1 = makeTextEnvelope('hey bob! only you can read this.');
@@ -200,9 +243,9 @@ await relayCall(bob, 'POST', '/api/send', {
 const aliceInbox = await waitFor('reply to reach alice', async () => {
   await http(APP_ALICE, 'POST', '/api/sync');
   const { messages } = await http(APP_ALICE, 'GET', `/api/contacts/${aliceContact.id}/messages`);
-  return messages.some((m) => m.direction === 'in') ? messages : null;
+  return messages.filter((m) => m.direction === 'in').length > 1 ? messages : null;
 });
-const reply = aliceInbox.find((m) => m.direction === 'in');
+const reply = aliceInbox.filter((m) => m.direction === 'in')[1];
 assert(
   openEnvelope(reply.payload, bob.publicKey, alice).body === msg2.body,
   'alice decrypts bob\'s reply',

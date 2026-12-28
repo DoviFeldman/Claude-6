@@ -334,3 +334,28 @@ textarea:focus {
   color: var(--accent);
   margin-left: 8px;
 }
+
+.card label.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.card label.check input {
+  width: auto;
+  margin: 2px 0 0;
+}
+.test-result p {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+.ok {
+  color: var(--ok);
+}
+.mail-error {
+  padding: 10px 20px;
+  font-size: 13.5px;
+  color: var(--danger);
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}

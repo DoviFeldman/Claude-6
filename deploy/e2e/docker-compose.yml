@@ -27,12 +27,9 @@ services:
     command: node packages/relay/dist/index.js
     environment:
       RELAY_DOMAIN: relay.test
-      RELAY_DATA_DIR: /data
-      # No public DNS here: pin each domain to its container. Mail addressed
-      # to the relay's own domain loops back into its inbound SMTP, which is
-      # exactly what happens when both parties use the same relay.
+      # No public DNS here: pin each domain to its container.
       RELAY_ROUTES: >-
-        alice-server.test=smtp://mail-alice:3025,bob-server.test=smtp://mail-bob:3025,relay.test=smtp://relay:2525
+        alice-server.test=smtp://mail-alice:3025,bob-server.test=smtp://mail-bob:3025
     ports:
       - "18825:8825"
 
@@ -42,7 +39,7 @@ services:
       dockerfile: deploy/Dockerfile
     command: node packages/app/dist/server/index.js
     environment:
-      APP_DATA_DIR: /data
+      APP_SETUP_CODE: "off"
     ports:
       - "18791:8787"
 
@@ -52,6 +49,6 @@ services:
       dockerfile: deploy/Dockerfile
     command: node packages/app/dist/server/index.js
     environment:
-      APP_DATA_DIR: /data
+      APP_SETUP_CODE: "off"
     ports:
       - "18792:8787"

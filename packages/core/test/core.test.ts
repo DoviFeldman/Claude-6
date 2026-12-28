@@ -16,6 +16,10 @@ import {
   sealEnvelope,
   serializeWirePayload,
   sign,
+  deriveKeys,
+  fromB64,
+  lockIdentityWithLogin,
+  openLockedIdentity,
   unlockIdentity,
   verify,
   verifyRelayAuthHeader,
@@ -62,6 +66,16 @@ describe('identity + encryption', () => {
 });
 
 describe('keystore', () => {
+  it('derives a login key that proves the passphrase but does not open the identity', () => {
+    const id = generateIdentity();
+    const { locked, loginKey } = lockIdentityWithLogin(id, 'correct horse battery');
+    const { salt, t, m, p } = locked;
+    const keys = deriveKeys('correct horse battery', { salt, t, m, p });
+    expect(keys.loginKey).toBe(loginKey);
+    expect(() => openLockedIdentity(locked, fromB64(loginKey))).toThrow();
+    expect(openLockedIdentity(locked, keys.unlockKey)).toEqual(id);
+  });
+
   it('locks and unlocks with the right passphrase', () => {
     const id = generateIdentity();
     const locked = lockIdentity(id, 'correct horse battery');

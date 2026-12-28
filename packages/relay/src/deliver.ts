@@ -31,6 +31,8 @@ export interface DkimConfig {
 
 export function smarthostDeliver(smtpUrl: string, dkim?: DkimConfig): Deliver {
   const url = new URL(smtpUrl);
+  // A password must only go to a server we have verified, over TLS.
+  const strict = Boolean(url.username) && process.env.RELAY_ALLOW_INSECURE_SMTP !== '1';
   const options: SMTPTransport.Options = {
     host: url.hostname,
     port: url.port ? Number(url.port) : url.protocol === 'smtps:' ? 465 : 25,
@@ -38,9 +40,10 @@ export function smarthostDeliver(smtpUrl: string, dkim?: DkimConfig): Deliver {
     ...(url.username
       ? { auth: { user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) } }
       : {}),
-    // Opportunistic STARTTLS with lax verification, the standard posture for
-    // MTA-style hops (smarthosts and lab MTAs routinely have self-signed certs).
-    tls: { rejectUnauthorized: false },
+    // Without a password: opportunistic STARTTLS with lax verification, the
+    // standard posture for MTA-style hops (lab MTAs often have self-signed certs).
+    requireTLS: strict && url.protocol !== 'smtps:',
+    tls: { rejectUnauthorized: strict },
     ...(dkim ? { dkim } : {}),
   };
   const transport = nodemailer.createTransport(options);
@@ -71,7 +74,8 @@ export function routedDeliver(routesSpec: string, fallback: Deliver): Deliver {
   };
 }
 
-export function directDeliver(dkim?: DkimConfig): Deliver {
+/** `heloName` should be the relay's public name; big providers reject a bare container id. */
+export function directDeliver(dkim?: DkimConfig, heloName?: string): Deliver {
   return async (mail) => {
     const domain = mail.to.split('@')[1];
     if (!domain) throw new Error(`Invalid recipient: ${mail.to}`);
@@ -83,6 +87,7 @@ export function directDeliver(dkim?: DkimConfig): Deliver {
         host: mx.exchange,
         port: 25,
         secure: false,
+        ...(heloName ? { name: heloName } : {}),
         // Opportunistic STARTTLS between MTAs; self-hosted boxes often have
         // self-signed certs, same policy as typical MTA-to-MTA delivery.
         tls: { rejectUnauthorized: false },

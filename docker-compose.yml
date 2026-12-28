@@ -1,0 +1,31 @@
+# Your Enveloped app, for use on this computer:
+#
+#   docker compose up -d        then open http://localhost:8787
+#
+# To reach it from elsewhere over HTTPS, see docker-compose.https.yml.
+# To run a relay, see deploy/relay/.
+name: enveloped
+services:
+  app:
+    image: ghcr.io/dovifeldman/claude-6:latest
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    ports:
+      # Only this computer can connect, which is why no setup code is needed.
+      - "127.0.0.1:${APP_PORT:-8787}:8787"
+    environment:
+      APP_SETUP_CODE: "off"
+      APP_ALLOW_INSECURE_MAIL: ${APP_ALLOW_INSECURE_MAIL:-}
+    volumes:
+      - app-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+
+volumes:
+  # Holds your identity and history. `docker compose down -v` deletes it.
+  app-data:

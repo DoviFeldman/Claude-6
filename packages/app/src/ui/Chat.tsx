@@ -20,6 +20,7 @@ import {
   type ApiMessage,
   type AppState,
   type Contact,
+  type MailStatus,
 } from './api.js';
 
 interface Props {
@@ -41,6 +42,7 @@ export function Chat({ state, identity }: Props) {
   const [draft, setDraft] = useState('');
   const [modal, setModal] = useState<'invite' | 'accept' | null>(null);
   const [banner, setBanner] = useState('');
+  const [mail, setMail] = useState<MailStatus | null>(state.mail);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const selected = contacts.find((c) => c.id === selectedId) ?? null;
@@ -49,6 +51,10 @@ export function Chat({ state, identity }: Props) {
   const refreshContacts = useCallback(async () => {
     const { contacts } = await api.contacts();
     setContacts(contacts);
+  }, []);
+
+  const refreshMail = useCallback(async () => {
+    setMail((await api.state()).mail);
   }, []);
 
   const refreshMessages = useCallback(async () => {
@@ -98,13 +104,15 @@ export function Chat({ state, identity }: Props) {
   useEffect(() => {
     void refreshContacts();
     void processPending();
+    void refreshMail();
     const unsubscribe = subscribeEvents((type) => {
       if (type === 'message') void refreshMessages();
       if (type === 'contacts') void refreshContacts();
       if (type === 'pending') void processPending();
+      if (type === 'status') void refreshMail();
     });
     return unsubscribe;
-  }, [refreshContacts, refreshMessages, processPending]);
+  }, [refreshContacts, refreshMessages, processPending, refreshMail]);
 
   useEffect(() => {
     void refreshMessages();
@@ -231,6 +239,11 @@ export function Chat({ state, identity }: Props) {
       </aside>
 
       <main className="main">
+        {mail?.state === 'error' && (
+          <div className="mail-error" role="alert">
+            New messages can't arrive: {mail.error}
+          </div>
+        )}
         {banner && (
           <div className="chat-header" style={{ background: 'var(--accent-soft)' }}>
             <span style={{ fontSize: 13.5 }}>{banner}</span>

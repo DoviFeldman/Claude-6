@@ -1,0 +1,45 @@
+# An Enveloped relay with automatic HTTPS. Run from this directory:
+#
+#   1. echo "RELAY_DOMAIN=relay.example.net" > .env
+#   2. docker compose run --rm relay node packages/relay/dist/setup-dns.js
+#      creates the DKIM key, then lists and checks the DNS records you need
+#   3. docker compose up -d
+#
+# Needs ports 25, 80 and 443 open.
+name: enveloped-relay
+services:
+  relay:
+    image: ghcr.io/dovifeldman/claude-6:latest
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    command: node packages/relay/dist/index.js
+    restart: unless-stopped
+    ports:
+      - "25:2525"
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?set RELAY_DOMAIN in .env}
+      RELAY_SMTP_URL: ${RELAY_SMTP_URL:-}
+    volumes:
+      - relay-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8825/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${RELAY_DOMAIN} --to relay:8825
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      - relay
+
+volumes:
+  # Holds the alias table and the DKIM key.
+  relay-data:
+  caddy-data:

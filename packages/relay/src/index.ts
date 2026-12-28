@@ -6,16 +6,21 @@
  *   RELAY_DATA_DIR     where the sqlite database lives (default ./data)
  *   RELAY_SMTP_URL     optional smarthost URL (smtp://host:port); if unset,
  *                      delivers directly to recipient MX servers
- *   DKIM_SELECTOR + DKIM_PRIVATE_KEY   optional DKIM signing
+ *                      (a URL with a password requires verified TLS unless
+ *                      RELAY_ALLOW_INSECURE_SMTP=1)
+ *   DKIM_SELECTOR      default "env"
+ *   DKIM_PRIVATE_KEY   PEM; default is dkim-private.pem in the data directory,
+ *                      which setup-dns creates
  */
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { openRelayDb } from './db.js';
 import { directDeliver, routedDeliver, smarthostDeliver, type DkimConfig } from './deliver.js';
+import { DEFAULT_SELECTOR, loadDkimKey } from './dkim.js';
 import { createRelayApp } from './relay.js';
 import { createInboundServer } from './smtp.js';
 
-const domain = process.env.RELAY_DOMAIN;
+const domain = process.env.RELAY_DOMAIN?.toLowerCase();
 if (!domain) {
   console.error('RELAY_DOMAIN is required');
   process.exit(1);
@@ -26,24 +31,31 @@ const smtpPort = Number(process.env.RELAY_SMTP_PORT ?? 2525);
 const dataDir = process.env.RELAY_DATA_DIR ?? './data';
 mkdirSync(dataDir, { recursive: true });
 
-const dkim: DkimConfig | undefined =
-  process.env.DKIM_SELECTOR && process.env.DKIM_PRIVATE_KEY
-    ? {
-        domainName: domain,
-        keySelector: process.env.DKIM_SELECTOR,
-        privateKey: process.env.DKIM_PRIVATE_KEY,
-      }
-    : undefined;
+const dkimKey = process.env.DKIM_PRIVATE_KEY || loadDkimKey(dataDir);
+const dkim: DkimConfig | undefined = dkimKey
+  ? {
+      domainName: domain,
+      keySelector: process.env.DKIM_SELECTOR || DEFAULT_SELECTOR,
+      privateKey: dkimKey,
+    }
+  : undefined;
+if (!dkim) {
+  console.warn('[relay] no DKIM key: mail will likely land in spam. Run setup-dns, then restart.');
+}
 
 const db = openRelayDb(join(dataDir, 'relay.sqlite'));
 const baseDeliver = process.env.RELAY_SMTP_URL
   ? smarthostDeliver(process.env.RELAY_SMTP_URL, dkim)
-  : directDeliver(dkim);
+  : directDeliver(dkim, domain);
 // RELAY_ROUTES pins specific recipient domains to fixed SMTP endpoints
 // (lab networks, private federations); everything else uses baseDeliver.
-const deliver = process.env.RELAY_ROUTES
-  ? routedDeliver(process.env.RELAY_ROUTES, baseDeliver)
-  : baseDeliver;
+// Mail between two aliases on this relay loops straight back into our own
+// inbound listener, without depending on public DNS or reaching ourselves
+// from outside.
+const deliver = routedDeliver(
+  `${domain}=smtp://127.0.0.1:${smtpPort},${process.env.RELAY_ROUTES ?? ''}`,
+  baseDeliver,
+);
 
 const app = createRelayApp({ domain, db, deliver });
 const inbound = createInboundServer({ domain, db, deliver });
@@ -58,3 +70,14 @@ app
     console.error(err);
     process.exit(1);
   });
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    inbound.close();
+    void app.close().finally(() => {
+      db.close();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

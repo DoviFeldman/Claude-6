@@ -12,6 +12,9 @@ import type { WebSocket } from 'ws';
 import type { AppDb, ContactRow } from './db.js';
 import { keyFingerprint } from '@enveloped/core';
 import { MailBridge, type MailboxConfig } from './mail.js';
+import { Auth, isLoginKey } from './auth.js';
+import { testMailbox } from './connection.js';
+import { discoverMailbox } from './discover.js';
 
 export interface AppServerConfig {
   db: AppDb;
@@ -19,6 +22,53 @@ export interface AppServerConfig {
   publicDir: string | null;
   /** Injectable for tests; defaults to a real MailBridge. */
   bridge?: MailBridge;
+  /** One-time code required to run setup, or null when only this machine can reach us. */
+  setupCode?: string | null;
+  /** Trust X-Forwarded-* from the reverse proxy in front of us. */
+  trustProxy?: boolean;
+}
+
+/** Reachable without a session. Everything else under /api/ needs one. */
+const PUBLIC_ROUTES = new Set(['/api/state', '/api/setup', '/api/login']);
+/** Used by the wizard: setup code before setup, session afterwards. */
+const WIZARD_ROUTES = new Set(['/api/test-mailbox', '/api/discover-mailbox']);
+
+function isServer(x: unknown): boolean {
+  const s = x as Record<string, unknown> | null | undefined;
+  return (
+    typeof s === 'object' &&
+    s !== null &&
+    typeof s.host === 'string' &&
+    s.host !== '' &&
+    Number.isInteger(s.port) &&
+    (s.port as number) > 0 &&
+    (s.port as number) < 65536 &&
+    typeof s.secure === 'boolean' &&
+    typeof s.user === 'string' &&
+    typeof s.pass === 'string'
+  );
+}
+
+function isMailbox(x: unknown): x is MailboxConfig {
+  const m = x as Record<string, unknown> | null | undefined;
+  return (
+    typeof m === 'object' &&
+    m !== null &&
+    typeof m.address === 'string' &&
+    m.address.includes('@') &&
+    isServer(m.imap) &&
+    isServer(m.smtp)
+  );
+}
+
+function isLockedIdentity(x: unknown): boolean {
+  const l = x as Record<string, unknown> | null | undefined;
+  return (
+    typeof l === 'object' &&
+    l !== null &&
+    ['publicKey', 'salt', 'nonce', 'ciphertext'].every((k) => typeof l[k] === 'string') &&
+    ['t', 'm', 'p'].every((k) => typeof l[k] === 'number')
+  );
 }
 
 function contactJson(c: ContactRow) {
@@ -40,7 +90,8 @@ export function createAppServer(config: AppServerConfig): {
   bridge: MailBridge;
 } {
   const { db } = config;
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: config.trustProxy ?? false });
+  const auth = new Auth(db, config.setupCode ?? null);
   const sockets = new Set<WebSocket>();
   const broadcast = (event: { type: string }) => {
     const data = JSON.stringify(event);
@@ -50,6 +101,20 @@ export function createAppServer(config: AppServerConfig): {
   };
   const bridge = config.bridge ?? new MailBridge(db, broadcast);
 
+  // Match on the route pattern, not the raw URL, so encoded paths can't slip by.
+  app.addHook('onRequest', async (req, reply) => {
+    const route = req.routeOptions.url ?? '';
+    if (!route.startsWith('/api/') || PUBLIC_ROUTES.has(route)) return;
+    if (auth.isAuthenticated(req)) return;
+    if (WIZARD_ROUTES.has(route) && !auth.isSetUp()) {
+      if (auth.isThrottled(req.ip)) return reply.code(429).send({ error: 'too many attempts' });
+      if (auth.checkSetupCode(req.headers['x-setup-code'])) return;
+      auth.recordFailure(req.ip);
+      return reply.code(403).send({ error: 'wrong setup code' });
+    }
+    return reply.code(401).send({ error: 'not logged in' });
+  });
+
   void app.register(websocket);
   void app.register(async (scope) => {
     scope.get('/api/events', { websocket: true }, (socket) => {
@@ -58,33 +123,102 @@ export function createAppServer(config: AppServerConfig): {
     });
   });
 
-  app.get('/api/state', async () => {
+  app.get('/healthz', async () => ({ ok: true }));
+
+  app.get('/api/state', async (req) => {
+    const setup = auth.isSetUp();
+    const authenticated = auth.isAuthenticated(req);
     const locked = db.getSetting('lockedIdentity');
+    const lockedIdentity = locked ? JSON.parse(locked) : null;
+    if (!authenticated) {
+      const loginUpgrade = auth.needsLoginUpgrade();
+      return {
+        setup,
+        authenticated,
+        setupCodeRequired: !setup && auth.setupCodeRequired,
+        loginUpgrade,
+        kdf: lockedIdentity && {
+          salt: lockedIdentity.salt,
+          t: lockedIdentity.t,
+          m: lockedIdentity.m,
+          p: lockedIdentity.p,
+        },
+        // Only an install that has never had login still needs this up front.
+        lockedIdentity: loginUpgrade ? lockedIdentity : null,
+        profile: null,
+        mailboxAddress: null,
+        mail: null,
+      };
+    }
     const profile = db.getSetting('profile');
     const mailboxRaw = db.getSetting('mailbox');
-    const mailbox = mailboxRaw ? (JSON.parse(mailboxRaw) as MailboxConfig) : null;
     return {
-      setup: Boolean(locked && mailbox),
-      lockedIdentity: locked ? JSON.parse(locked) : null,
+      setup,
+      authenticated,
+      setupCodeRequired: false,
+      loginUpgrade: false,
+      kdf: null,
+      lockedIdentity,
       profile: profile ? JSON.parse(profile) : null,
-      mailboxAddress: mailbox?.address ?? null,
+      mailboxAddress: mailboxRaw ? (JSON.parse(mailboxRaw) as MailboxConfig).address : null,
+      mail: bridge.getStatus(),
     };
   });
 
   app.post('/api/setup', async (req, reply) => {
-    const body = req.body as {
+    // Never overwrite an identity: doing so would destroy the only copy.
+    if (auth.isSetUp()) return reply.code(409).send({ error: 'already set up' });
+    if (auth.isThrottled(req.ip)) return reply.code(429).send({ error: 'too many attempts' });
+    if (!auth.checkSetupCode(req.headers['x-setup-code'])) {
+      auth.recordFailure(req.ip);
+      return reply.code(403).send({ error: 'wrong setup code' });
+    }
+    const body = (req.body ?? {}) as {
       profile?: { name?: unknown; defaultRelayUrl?: unknown };
       lockedIdentity?: unknown;
+      loginKey?: unknown;
       mailbox?: unknown;
     };
-    if (!body.lockedIdentity || !body.mailbox || typeof body.profile?.name !== 'string') {
-      return reply.code(400).send({ error: 'profile.name, lockedIdentity, mailbox required' });
+    if (
+      typeof body.profile?.name !== 'string' ||
+      !isLockedIdentity(body.lockedIdentity) ||
+      !isLoginKey(body.loginKey) ||
+      !isMailbox(body.mailbox)
+    ) {
+      return reply
+        .code(400)
+        .send({ error: 'profile.name, lockedIdentity, loginKey, mailbox required' });
     }
     db.setSetting('profile', JSON.stringify(body.profile));
-    db.setSetting('lockedIdentity', JSON.stringify(body.lockedIdentity));
     db.setSetting('mailbox', JSON.stringify(body.mailbox));
+    auth.enableLogin(body.loginKey);
+    // Last, because this is what marks the instance as set up.
+    db.setSetting('lockedIdentity', JSON.stringify(body.lockedIdentity));
+    auth.startSession(req, reply);
     await bridge.restart();
     return { ok: true };
+  });
+
+  app.post('/api/login', async (req, reply) => {
+    if (auth.isThrottled(req.ip)) return reply.code(429).send({ error: 'too many attempts' });
+    const body = (req.body ?? {}) as { loginKey?: unknown; proof?: unknown };
+    if (!isLoginKey(body.loginKey) || !auth.checkLogin(body.loginKey, body.proof)) {
+      auth.recordFailure(req.ip);
+      return reply.code(401).send({ error: 'wrong passphrase' });
+    }
+    auth.startSession(req, reply);
+    return { ok: true };
+  });
+
+  /** Try the given mailbox settings without saving them. */
+  app.post('/api/test-mailbox', async (req, reply) => {
+    if (!isMailbox(req.body)) return reply.code(400).send({ error: 'complete mailbox required' });
+    return testMailbox(req.body);
+  });
+
+  app.post('/api/discover-mailbox', async (req) => {
+    const { address } = (req.body ?? {}) as { address?: unknown };
+    return { settings: typeof address === 'string' ? await discoverMailbox(address) : null };
   });
 
   app.get('/api/contacts', async () => ({

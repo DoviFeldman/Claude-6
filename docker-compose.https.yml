@@ -1,0 +1,27 @@
+# Adds automatic HTTPS, so you can use your app from anywhere:
+#
+#   1. Point a domain at this server and open ports 80 and 443.
+#   2. echo "APP_DOMAIN=chat.example.com" > .env
+#   3. docker compose -f docker-compose.yml -f docker-compose.https.yml up -d
+#   4. docker compose logs app      shows the setup code for first-time setup
+services:
+  app:
+    ports: !reset []
+    environment:
+      # Reachable from the internet, so setup needs the code from the log.
+      APP_SETUP_CODE: ${APP_SETUP_CODE:-}
+      APP_TRUST_PROXY: "1"
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${APP_DOMAIN:?set APP_DOMAIN in .env} --to app:8787
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+    depends_on:
+      - app
+
+volumes:
+  caddy-data:

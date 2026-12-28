@@ -18,6 +18,7 @@ import {
   decodeInvite,
   encodeInvite,
   generateIdentity,
+  lockIdentityWithLogin,
   makeControlEnvelope,
   makeRelayAuthHeader,
   makeTextEnvelope,
@@ -50,6 +51,7 @@ interface Person {
   db: AppDb;
   appUrl: string;
   bridge: PushBridge;
+  cookie: string;
 }
 
 function listen(server: SMTPServer): Promise<number> {
@@ -104,7 +106,10 @@ async function relayCall(
 async function appCall(person: Person, method: string, path: string, body?: unknown): Promise<any> {
   const res = await fetch(person.appUrl + path, {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+    headers: {
+      cookie: person.cookie,
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) throw new Error(`${method} ${path} -> ${res.status}: ${await res.text()}`);
@@ -163,7 +168,7 @@ beforeAll(async () => {
     cleanup.push(() => app.close());
     cleanup.push(() => db.close());
     const identity = generateIdentity();
-    return { name, identity, realAddress, db, appUrl, bridge };
+    return { name, identity, realAddress, db, appUrl, bridge, cookie: '' };
   }
   alice = await makePerson('Alice', 'alice@alice-server.test');
   bob = await makePerson('Bob', 'bob@bob-server.test');
@@ -172,15 +177,20 @@ beforeAll(async () => {
 
   // Contacts/pending land via bridge.ingest inside the SMTP handlers.
   for (const p of [alice, bob]) {
-    p.db.setSetting('profile', JSON.stringify({ name: p.name, defaultRelayUrl: relayUrl }));
-    p.db.setSetting(
-      'mailbox',
-      JSON.stringify({
-        address: p.realAddress,
-        imap: { host: 'unused', port: 0, secure: false, user: '', pass: '' },
-        smtp: { host: 'unused', port: 0, secure: false, user: '', pass: '' },
+    const { locked, loginKey } = lockIdentityWithLogin(p.identity, 'pin');
+    const server = { host: 'unused', port: 1, secure: false, user: '', pass: '' };
+    const res = await fetch(`${p.appUrl}/api/setup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        profile: { name: p.name, defaultRelayUrl: relayUrl },
+        lockedIdentity: locked,
+        loginKey,
+        mailbox: { address: p.realAddress, imap: server, smtp: server },
       }),
-    );
+    });
+    expect(res.status).toBe(200);
+    p.cookie = res.headers.get('set-cookie')!.split(';')[0];
   }
 }, 30000);
 

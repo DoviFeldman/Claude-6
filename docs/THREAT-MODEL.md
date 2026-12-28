@@ -27,6 +27,13 @@ Messages only decrypt against the true sender's key; the relay only accepts
 sends from the key that owns the alias. Spoofed `From:` headers are ignored —
 identity is cryptographic, never header-based.
 
+**Your app.**
+Nothing but the unlock screen is reachable without your passphrase. The server
+only ever receives a login key derived one-way from it, stores just a hash of
+that, and limits guessing. Your mailbox password is stored on the server
+unencrypted, because it has to collect mail while you are away, and is only
+sent to a mail server with a valid certificate unless you opt out.
+
 **Your identity key at rest.**
 Argon2id-hardened passphrase encryption. Stealing the app's database yields
 ciphertext messages plus a locked key blob.

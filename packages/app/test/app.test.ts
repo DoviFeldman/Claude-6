@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   generateIdentity,
   makeControlEnvelope,
+  makeRelayAuthHeader,
   makeTextEnvelope,
   openEnvelope,
   sealEnvelope,
@@ -16,6 +18,25 @@ let db: AppDb;
 let app: FastifyInstance;
 let bridge: MailBridge;
 let events: string[];
+
+const loginKey = randomBytes(32).toString('base64url');
+const setupPayload = (publicKey = 'pk') => ({
+  profile: { name: 'Alice', defaultRelayUrl: 'http://relay.test' },
+  lockedIdentity: { v: 1, publicKey, kdf: 'argon2id', salt: 's', t: 1, m: 1, p: 1, nonce: 'n', ciphertext: 'c' },
+  loginKey,
+  mailbox: {
+    address: 'alice@alice-server.test',
+    imap: { host: '127.0.0.1', port: 1, secure: true, user: 'u', pass: 'p' },
+    smtp: { host: '127.0.0.1', port: 1, secure: true, user: 'u', pass: 'p' },
+  },
+});
+const cookieOf = (res: { headers: Record<string, unknown> }) =>
+  String(res.headers['set-cookie']).split(';')[0];
+async function setUp(): Promise<string> {
+  const res = await app.inject({ method: 'POST', url: '/api/setup', payload: setupPayload() });
+  expect(res.statusCode).toBe(200);
+  return cookieOf(res);
+}
 
 beforeEach(() => {
   db = openAppDb(':memory:');
@@ -51,19 +72,15 @@ describe('app API', () => {
     res = await app.inject({
       method: 'POST',
       url: '/api/setup',
-      payload: {
-        profile: { name: 'Alice', defaultRelayUrl: 'http://relay.test' },
-        lockedIdentity: { v: 1, publicKey: 'pk' },
-        mailbox: {
-          address: 'alice@alice-server.test',
-          imap: { host: 'h', port: 993, secure: true, user: 'u', pass: 'p' },
-          smtp: { host: 'h', port: 465, secure: true, user: 'u', pass: 'p' },
-        },
-      },
+      payload: setupPayload(),
     });
     expect(res.statusCode).toBe(200);
 
-    res = await app.inject({ method: 'GET', url: '/api/state' });
+    res = await app.inject({
+      method: 'GET',
+      url: '/api/state',
+      headers: { cookie: cookieOf(res) },
+    });
     const state = res.json();
     expect(state.setup).toBe(true);
     expect(state.mailboxAddress).toBe('alice@alice-server.test');
@@ -72,8 +89,10 @@ describe('app API', () => {
   });
 
   it('creates contacts and stores/lists ciphertext messages', async () => {
+    const headers = { cookie: await setUp() };
     const bob = generateIdentity();
     const create = await app.inject({
+      headers,
       method: 'POST',
       url: '/api/contacts',
       payload: { pubkey: bob.publicKey, name: 'Bob', theirAddress: 'bob-alias@relay.test' },
@@ -83,17 +102,112 @@ describe('app API', () => {
     expect(contact.fingerprint).toBeTruthy();
 
     const store = await app.inject({
+      headers,
       method: 'POST',
       url: '/api/messages',
       payload: { contactId: contact.id, payloadSelf: '{"enveloped":1,"from":"x","data":"y"}' },
     });
     expect(store.statusCode).toBe(200);
 
-    const list = await app.inject({ method: 'GET', url: `/api/contacts/${contact.id}/messages` });
+    const list = await app.inject({
+      headers,
+      method: 'GET',
+      url: `/api/contacts/${contact.id}/messages`,
+    });
     const { messages } = list.json();
     expect(messages).toHaveLength(1);
     expect(messages[0].direction).toBe('out');
     expect(messages[0].payload.data).toBe('y');
+  });
+});
+
+describe('access control', () => {
+  it('refuses everything private without a session', async () => {
+    await setUp();
+    const routes: Array<['GET' | 'POST' | 'DELETE' | 'PATCH', string]> = [
+      ['GET', '/api/contacts'],
+      ['GET', '/%61pi/contacts'],
+      ['POST', '/api/contacts'],
+      ['PATCH', '/api/contacts/1'],
+      ['GET', '/api/contacts/1/messages'],
+      ['POST', '/api/messages'],
+      ['POST', '/api/send-direct'],
+      ['GET', '/api/pending'],
+      ['DELETE', '/api/pending/1'],
+      ['POST', '/api/sync'],
+      ['POST', '/api/test-mailbox'],
+      ['POST', '/api/discover-mailbox'],
+      ['GET', '/api/events'],
+    ];
+    for (const [method, url] of routes) {
+      expect((await app.inject({ method, url })).statusCode, `${method} ${url}`).toBe(401);
+    }
+    const state = (await app.inject({ method: 'GET', url: '/api/state' })).json();
+    expect(state).toMatchObject({ setup: true, lockedIdentity: null, profile: null, mailboxAddress: null });
+  });
+
+  it('never lets setup run twice', async () => {
+    await setUp();
+    const before = db.getSetting('lockedIdentity');
+    const again = await app.inject({
+      method: 'POST',
+      url: '/api/setup',
+      payload: setupPayload('intruder'),
+    });
+    expect(again.statusCode).toBe(409);
+    expect(db.getSetting('lockedIdentity')).toBe(before);
+  });
+
+  it('logs in with the right key only, and throttles guessing', async () => {
+    await setUp();
+    const login = (key: string) =>
+      app.inject({ method: 'POST', url: '/api/login', payload: { loginKey: key } });
+    const good = await login(loginKey);
+    expect(good.statusCode).toBe(200);
+    const contacts = await app.inject({
+      method: 'GET',
+      url: '/api/contacts',
+      headers: { cookie: cookieOf(good) },
+    });
+    expect(contacts.statusCode).toBe(200);
+    for (let i = 0; i < 10; i++) {
+      expect((await login(randomBytes(32).toString('base64url'))).statusCode).toBe(401);
+    }
+    expect((await login(loginKey)).statusCode).toBe(429);
+  });
+
+  it('requires the setup code when one is configured', async () => {
+    const guarded = createAppServer({ db, publicDir: null, bridge, setupCode: 'abc123' }).app;
+    const attempt = (code?: string) =>
+      guarded.inject({
+        method: 'POST',
+        url: '/api/setup',
+        payload: setupPayload(),
+        headers: code ? { 'x-setup-code': code } : {},
+      });
+    expect((await attempt()).statusCode).toBe(403);
+    expect((await attempt('nope')).statusCode).toBe(403);
+    expect(
+      (await guarded.inject({ method: 'POST', url: '/api/test-mailbox', payload: {} })).statusCode,
+    ).toBe(403);
+    expect((await attempt('abc123')).statusCode).toBe(200);
+    await guarded.close();
+  });
+
+  it('turns login on for installs that predate it, only for the key owner', async () => {
+    const owner = generateIdentity();
+    db.setSetting('lockedIdentity', JSON.stringify(setupPayload(owner.publicKey).lockedIdentity));
+    db.setSetting('mailbox', JSON.stringify(setupPayload().mailbox));
+    const login = (proof?: string) =>
+      app.inject({ method: 'POST', url: '/api/login', payload: { loginKey, proof } });
+    expect((await login()).statusCode).toBe(401);
+    const forged = makeRelayAuthHeader(generateIdentity(), 'POST', '/api/login', loginKey);
+    expect((await login(forged)).statusCode).toBe(401);
+    const proof = makeRelayAuthHeader(owner, 'POST', '/api/login', loginKey);
+    expect((await login(proof)).statusCode).toBe(200);
+    expect((await login()).statusCode).toBe(200);
+    const state = (await app.inject({ method: 'GET', url: '/api/state' })).json();
+    expect(state).toMatchObject({ loginUpgrade: false, lockedIdentity: null });
   });
 });
 
@@ -140,6 +254,52 @@ describe('inbound ingest', () => {
     expect(pending).toHaveLength(1);
     expect(pending[0].received_alias).toBe('amber-wren-1@relay.test');
     expect(events).toEqual(['pending']);
+  });
+
+  it('keeps messages that arrive before their sender is a contact', async () => {
+    const me = generateIdentity();
+    const bob = generateIdentity();
+    const send = (body: string, messageId: string) =>
+      bridge.ingest(
+        rawEmail(serializeWirePayload(sealEnvelope(makeTextEnvelope(body), me.publicKey, bob)), {
+          messageId,
+        }),
+      );
+    await send('one', 'm1');
+    await send('two', 'm2');
+    await send('two', 'm2');
+
+    const contact = db.upsertContact({
+      pubkey: bob.publicKey,
+      name: 'Bob',
+      theirAddress: 'bob-alias@relay.test',
+    });
+    await send('three', 'm3');
+    const bodies = db.listMessages(contact.id).map((m) => {
+      const env = openEnvelope(JSON.parse(m.payload), bob.publicKey, me);
+      return env.type === 'text' && env.body;
+    });
+    expect(bodies).toEqual(['one', 'two', 'three']);
+  });
+
+  it('does not file a handshake again once its sender is a contact', async () => {
+    const me = generateIdentity();
+    const bob = generateIdentity();
+    const env = makeControlEnvelope({
+      action: 'handshake',
+      publicKey: bob.publicKey,
+      name: 'Bob',
+      address: 'b@relay.test',
+    });
+    const raw = rawEmail(
+      serializeWirePayload(sealEnvelope(env, me.publicKey, bob, { includeSenderKey: true })),
+    );
+    await bridge.ingest(raw);
+    const contact = db.upsertContact({ pubkey: bob.publicKey, name: 'Bob', theirAddress: 'b@relay.test' });
+    db.deletePending(db.listPending()[0].id);
+    await bridge.ingest(raw);
+    expect(db.listMessages(contact.id)).toHaveLength(0);
+    expect(db.listPending()).toHaveLength(0);
   });
 
   it('ignores ordinary email', async () => {

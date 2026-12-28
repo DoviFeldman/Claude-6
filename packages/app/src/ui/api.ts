@@ -7,6 +7,7 @@ import {
   RELAY_AUTH_HEADER,
   makeRelayAuthHeader,
   type Identity,
+  type KdfParams,
   type LockedIdentity,
   type WirePayload,
 } from '@enveloped/core';
@@ -18,9 +19,63 @@ export interface Profile {
 
 export interface AppState {
   setup: boolean;
+  authenticated: boolean;
+  setupCodeRequired: boolean;
+  /** Set up before login existed; the next unlock turns it on. */
+  loginUpgrade: boolean;
+  /** Passphrase KDF inputs, present while logged out. */
+  kdf: KdfParams | null;
   lockedIdentity: LockedIdentity | null;
   profile: Profile | null;
   mailboxAddress: string | null;
+  mail: MailStatus | null;
+}
+
+export interface MailStatus {
+  state: 'idle' | 'connecting' | 'connected' | 'error';
+  error?: string;
+}
+
+export interface MailServer {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}
+
+export interface Mailbox {
+  address: string;
+  imap: MailServer;
+  smtp: MailServer;
+  allowInsecure: boolean;
+}
+
+export interface MailboxTestResult {
+  imap: { ok: boolean; error?: string };
+  smtp: { ok: boolean; error?: string };
+}
+
+export interface MailSettings {
+  imap: { host: string; port: number };
+  smtp: { host: string; port: number };
+  source: 'provider' | 'srv' | 'guess';
+  hint?: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let sessionLost: () => void = () => undefined;
+/** Called when the backend no longer accepts our session, e.g. after it restarted. */
+export function onSessionLost(handler: () => void): void {
+  sessionLost = handler;
 }
 
 export interface Contact {
@@ -49,22 +104,45 @@ export interface PendingItem {
   createdAt: string;
 }
 
-async function backend<T>(method: string, path: string, body?: unknown): Promise<T> {
+async function backend<T>(
+  method: string,
+  path: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
   const res = await fetch(path, {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
+    headers: {
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+      ...extraHeaders,
+    },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`${method} ${path} failed (${res.status}): ${text}`);
+    if (res.status === 401 && path !== '/api/login') sessionLost();
+    throw new ApiError(res.status, `${method} ${path} failed (${res.status}): ${text}`);
   }
   return (await res.json()) as T;
 }
 
+const setupHeader = (code: string) => (code ? { 'x-setup-code': code } : undefined);
+
 export const api = {
   state: () => backend<AppState>('GET', '/api/state'),
-  setup: (payload: unknown) => backend<{ ok: true }>('POST', '/api/setup', payload),
+  setup: (payload: unknown, setupCode: string) =>
+    backend<{ ok: true }>('POST', '/api/setup', payload, setupHeader(setupCode)),
+  login: (loginKey: string, proof?: string) =>
+    backend<{ ok: true }>('POST', '/api/login', { loginKey, ...(proof ? { proof } : {}) }),
+  testMailbox: (mailbox: Mailbox, setupCode: string) =>
+    backend<MailboxTestResult>('POST', '/api/test-mailbox', mailbox, setupHeader(setupCode)),
+  discoverMailbox: (address: string, setupCode: string) =>
+    backend<{ settings: MailSettings | null }>(
+      'POST',
+      '/api/discover-mailbox',
+      { address },
+      setupHeader(setupCode),
+    ),
   contacts: () => backend<{ contacts: Contact[] }>('GET', '/api/contacts'),
   createContact: (c: {
     pubkey: string;
@@ -111,6 +189,20 @@ export async function relayRequest<T>(
   return (await res.json()) as T;
 }
 
+/** Check that a URL really is a relay we can reach from this browser. */
+export async function checkRelay(relayUrl: string): Promise<void> {
+  let body: { ok?: unknown; domain?: unknown };
+  try {
+    const res = await fetch(`${relayUrl}/healthz`, { signal: AbortSignal.timeout(10_000) });
+    body = (await res.json()) as typeof body;
+  } catch {
+    throw new Error(`No relay answered at ${relayUrl}. Check the address.`);
+  }
+  if (body.ok !== true || typeof body.domain !== 'string') {
+    throw new Error(`${relayUrl} is not an Enveloped relay.`);
+  }
+}
+
 export interface RelayAlias {
   localpart: string;
   address: string;
@@ -139,6 +231,7 @@ export function relaySend(
 export function subscribeEvents(onEvent: (type: string) => void): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
+  let dropped = false;
   const connect = () => {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     ws = new WebSocket(`${proto}://${location.host}/api/events`);
@@ -150,8 +243,18 @@ export function subscribeEvents(onEvent: (type: string) => void): () => void {
         /* ignore malformed events */
       }
     };
+    ws.onopen = () => {
+      // Catch up on anything that happened while we were disconnected.
+      if (dropped) for (const type of ['contacts', 'pending', 'message', 'status']) onEvent(type);
+      dropped = false;
+    };
     ws.onclose = () => {
-      if (!closed) setTimeout(connect, 3000);
+      if (closed) return;
+      dropped = true;
+      // A socket can't tell us why it was refused; an API call can, and
+      // reports a lost session on the way.
+      void api.contacts().catch(() => undefined);
+      setTimeout(connect, 3000);
     };
   };
   connect();
