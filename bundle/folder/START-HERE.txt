@@ -1,0 +1,41 @@
+ENVELOPED - private messaging
+=============================
+
+Everything is in this folder. Nothing to install, no email account needed.
+
+START
+  Windows:  double-click start.bat
+            (if Windows warns you: More info > Run anyway)
+  Mac:      open Terminal, type "sh " (with the space), drag start.sh into
+            the window, press Enter
+  Linux:    ./start.sh
+
+  Your browser opens by itself. Pick a name and a passphrase.
+  The passphrase cannot be recovered, so write it down somewhere safe.
+
+JUST TRYING IT?
+  Add --demo to the command above. You get two people on this one computer
+  who can message each other.  On Windows, in this folder:  start.bat --demo
+
+CHATTING WITH FRIENDS
+  One person hosts. Everybody else just starts this folder, presses Enter at
+  the domain question, and types the host's relay address.
+
+HOSTING FOR YOUR FRIENDS
+  You need a computer that is always on and reachable from the internet (a
+  small rented server is easiest) and a domain name pointing to it, with
+  ports 25, 80 and 443 open. This is the one thing no folder can include.
+  Start it, type your domain, and it lists the DNS records to add.
+  On Linux, hosting without Docker needs:  sudo ./start.sh
+
+  Only share your relay address with people you trust.
+
+WITH DOCKER INSTEAD
+  Run start-docker.sh or start-docker.bat. It downloads the Docker image,
+  keeps running in the background, and starts again after a reboot. It keeps
+  its own separate messages, so choose one way and stay with it.
+
+YOUR DATA
+  Everything is in the "data" folder. To back up or move to another computer,
+  stop Enveloped and copy it. To update, download the new folder and move
+  "data" and "settings.txt" into it.

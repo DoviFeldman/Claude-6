@@ -6,10 +6,11 @@ import {
   makeRelayAuthHeader,
   makeTextEnvelope,
   openEnvelope,
+  pickupAddress,
   sealEnvelope,
   serializeWirePayload,
 } from '@enveloped/core';
-import type { FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import { openAppDb, type AppDb } from '../src/server/db.js';
 import { createAppServer } from '../src/server/api.js';
 import { MailBridge } from '../src/server/mail.js';
@@ -208,6 +209,40 @@ describe('access control', () => {
     expect((await login()).statusCode).toBe(200);
     const state = (await app.inject({ method: 'GET', url: '/api/state' })).json();
     expect(state).toMatchObject({ loginUpgrade: false, lockedIdentity: null });
+  });
+});
+
+describe('built-in mailbox', () => {
+  it('collects from the relay, stores, then acknowledges', async () => {
+    const me = generateIdentity();
+    const bob = generateIdentity();
+    const contact = db.upsertContact({ pubkey: bob.publicKey, name: 'Bob', theirAddress: 'b@r.test' });
+    const payload = serializeWirePayload(sealEnvelope(makeTextEnvelope('held'), me.publicKey, bob));
+    const requests: Array<{ auth?: string; ack: number[] }> = [];
+    const relay = Fastify();
+    relay.post('/api/pickup', async (req) => {
+      requests.push({ auth: req.headers.authorization, ack: (req.body as { ack: number[] }).ack });
+      if (requests.length > 2) await new Promise((r) => setTimeout(r, 200));
+      return { messages: requests.length === 1 ? [{ id: 7, alias: '', payload, messageId: 'x' }] : [] };
+    });
+    const relayUrl = await relay.listen({ port: 0, host: '127.0.0.1' });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/setup',
+      payload: { ...setupPayload(), profile: { name: 'Me', defaultRelayUrl: relayUrl }, mailbox: null },
+    });
+    expect(res.statusCode).toBe(200);
+    const state = await app.inject({ method: 'GET', url: '/api/state', headers: { cookie: cookieOf(res) } });
+    const token = JSON.parse(db.getSetting('mailbox')!).pickup.token;
+    expect(state.json().mailboxAddress).toBe(pickupAddress(token));
+    expect(state.body).not.toContain(token);
+    for (let i = 0; i < 50 && requests.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(requests[0]).toEqual({ auth: `Bearer ${token}`, ack: [] });
+    expect(requests[1].ack).toEqual([7]);
+    expect(db.listMessages(contact.id)).toHaveLength(1);
+    expect(bridge.getStatus().state).toBe('connected');
+    await bridge.stop();
+    await relay.close();
   });
 });
 

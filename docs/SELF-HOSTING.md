@@ -4,6 +4,13 @@ Two things can be hosted: **your app** (everyone runs one) and **a relay**
 (anyone can run one for their community). You do *not* have to build a mail
 server from scratch — the app speaks standard IMAP/SMTP to any mailbox.
 
+## Everything in one folder
+
+The [all-in-one download](../README.md#quick-start-one-folder-nothing-to-install)
+contains the app, the relay and an HTTPS server. Fill in a domain and it hosts
+all three on that one domain; leave it empty and it runs only your app. The
+rest of this guide is for running the parts separately.
+
 ## Hosting your app
 
 ```bash
@@ -63,9 +70,12 @@ directory or volume, which destroys your identity and history.
 - The Docker image no longer runs as root. If you mounted a data volume, run
   once: `docker run --rm -u root -v YOUR_VOLUME:/data IMAGE chown -R node:node /data`
 
-### Your mailbox
+### Where messages arrive
 
-Point the onboarding wizard at your mailbox:
+**Built in** (the default) needs nothing: your relay holds your encrypted
+messages until your app collects them, for up to 60 days.
+
+**Your own email account** keeps messages in a mailbox you control instead:
 
 - Any existing self-hosted server works: Maddy (simple, single binary),
   Mailcow, Mailu, Postfix+Dovecot. So does a hosted mailbox — it only ever
@@ -138,8 +148,9 @@ Put a reverse proxy with HTTPS in front of port 8825.
 
 ### What a relay stores
 
-One SQLite table: alias → destination + owner public key. No message
-content is ever stored; mail streams through. Operators should still treat
+In SQLite: alias → destination + owner public key, and for people using the
+built-in mailbox, encrypted messages until they are collected (at most 60 days,
+50 MB per person, 5 GB in all). Mail for everyone else streams through. Operators should still treat
 the alias table as sensitive — it *is* the alias→mailbox mapping (see
 THREAT-MODEL.md).
 

@@ -43,6 +43,7 @@ export function App() {
     return (
       <Setup
         setupCodeRequired={state.setupCodeRequired}
+        defaultRelayUrl={state.defaultRelayUrl ?? ''}
         onDone={(newState, id) => {
           setState(newState);
           setIdentity(id);

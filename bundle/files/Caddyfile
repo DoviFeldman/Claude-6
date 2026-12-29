@@ -1,0 +1,15 @@
+# HTTPS for the hosting computer: one domain for both the app and the relay.
+{
+	admin off
+	skip_install_trust
+}
+
+{$DOMAIN} {
+	@relay path /api/aliases /api/aliases/* /api/send /api/pickup /healthz
+	handle @relay {
+		reverse_proxy {$RELAY_UPSTREAM}
+	}
+	handle {
+		reverse_proxy {$APP_UPSTREAM}
+	}
+}

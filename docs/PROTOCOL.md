@@ -112,3 +112,17 @@ default. The relay:
 
 The app never trusts email `From:` headers for identity — the fingerprint
 inside the encrypted payload decides which contact a message belongs to.
+
+## Pickup boxes
+
+An app without an email account has its relay hold its messages. It makes up a
+random 32-byte token (base64url) and uses `hex(sha256(token))@pickup.invalid`
+as its alias destination. The relay keeps Enveloped mail for such a
+destination instead of sending it.
+
+`POST /api/pickup` with `Authorization: Bearer <token>` and `{"ack": [ids]}`
+deletes the acknowledged messages, then answers
+`{"messages": [{id, alias, payload, messageId}]}`, waiting up to 25 seconds for
+one to arrive unless `"wait": false`. Unacknowledged messages are offered
+again, so apps must ignore repeated Message-IDs. Relays that support this
+report `"pickup": true` from `/healthz`.

@@ -1,0 +1,18 @@
+# Used by start-docker. Your messages live in the app-data volume.
+name: enveloped-folder
+services:
+  app:
+    image: ghcr.io/dovifeldman/claude-6:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      APP_SETUP_CODE: "off"
+    volumes:
+      - app-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+volumes:
+  app-data:

@@ -2,6 +2,7 @@
  * Relay entrypoint. Configuration via environment:
  *   RELAY_DOMAIN       (required) the public alias domain, e.g. relaymail.net
  *   RELAY_HTTP_PORT    HTTP API port (default 8825)
+ *   RELAY_HTTP_HOST    HTTP API address (default 0.0.0.0)
  *   RELAY_SMTP_PORT    inbound SMTP port (default 2525; 25 behind a proxy/NAT)
  *   RELAY_DATA_DIR     where the sqlite database lives (default ./data)
  *   RELAY_SMTP_URL     optional smarthost URL (smtp://host:port); if unset,
@@ -17,6 +18,7 @@ import { join } from 'node:path';
 import { openRelayDb } from './db.js';
 import { directDeliver, routedDeliver, smarthostDeliver, type DkimConfig } from './deliver.js';
 import { DEFAULT_SELECTOR, loadDkimKey } from './dkim.js';
+import { holdingDeliver } from './pickup.js';
 import { createRelayApp } from './relay.js';
 import { createInboundServer } from './smtp.js';
 
@@ -52,19 +54,27 @@ const baseDeliver = process.env.RELAY_SMTP_URL
 // Mail between two aliases on this relay loops straight back into our own
 // inbound listener, without depending on public DNS or reaching ourselves
 // from outside.
-const deliver = routedDeliver(
-  `${domain}=smtp://127.0.0.1:${smtpPort},${process.env.RELAY_ROUTES ?? ''}`,
-  baseDeliver,
+const deliver = holdingDeliver(
+  db,
+  routedDeliver(
+    `${domain}=smtp://127.0.0.1:${smtpPort},${process.env.RELAY_ROUTES ?? ''}`,
+    baseDeliver,
+  ),
 );
 
 const app = createRelayApp({ domain, db, deliver });
 const inbound = createInboundServer({ domain, db, deliver });
 
+inbound.on('error', (err: NodeJS.ErrnoException) => {
+  console.error(`[relay] SMTP error: ${err.message}`);
+  // Can't listen: a relay that receives nothing is worse than one that stops.
+  if (err.syscall === 'listen') process.exit(1);
+});
 inbound.listen(smtpPort, () => {
   console.log(`[relay] inbound SMTP on :${smtpPort} for @${domain}`);
 });
 app
-  .listen({ port: httpPort, host: '0.0.0.0' })
+  .listen({ port: httpPort, host: process.env.RELAY_HTTP_HOST ?? '0.0.0.0' })
   .then(() => console.log(`[relay] HTTP API on :${httpPort}`))
   .catch((err) => {
     console.error(err);

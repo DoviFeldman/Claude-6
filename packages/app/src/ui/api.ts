@@ -23,6 +23,8 @@ export interface AppState {
   setupCodeRequired: boolean;
   /** Set up before login existed; the next unlock turns it on. */
   loginUpgrade: boolean;
+  /** Suggested relay, during setup. */
+  defaultRelayUrl?: string | null;
   /** Passphrase KDF inputs, present while logged out. */
   kdf: KdfParams | null;
   lockedIdentity: LockedIdentity | null;
@@ -190,8 +192,8 @@ export async function relayRequest<T>(
 }
 
 /** Check that a URL really is a relay we can reach from this browser. */
-export async function checkRelay(relayUrl: string): Promise<void> {
-  let body: { ok?: unknown; domain?: unknown };
+export async function checkRelay(relayUrl: string, needsPickup: boolean): Promise<void> {
+  let body: { ok?: unknown; domain?: unknown; pickup?: unknown };
   try {
     const res = await fetch(`${relayUrl}/healthz`, { signal: AbortSignal.timeout(10_000) });
     body = (await res.json()) as typeof body;
@@ -200,6 +202,9 @@ export async function checkRelay(relayUrl: string): Promise<void> {
   }
   if (body.ok !== true || typeof body.domain !== 'string') {
     throw new Error(`${relayUrl} is not an Enveloped relay.`);
+  }
+  if (needsPickup && body.pickup !== true) {
+    throw new Error('This relay is an older version that cannot hold messages. Use your own email account, or ask its owner to update.');
   }
 }
 

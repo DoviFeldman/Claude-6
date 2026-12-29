@@ -28,16 +28,33 @@ Email is the only messaging substrate that is truly federated, self-hostable, an
 - **Your domain**: aliases live on the relay's neutral domain, never on your own — a self-hoster's domain is a name tag, so it stays out of every message.
 - **What we don't claim**: the relay operator can see which alias forwards to which real address (choose relays you trust, spread contacts across several, or host one for your circle). Email metadata (timing, sizes) exists like in any store-and-forward system. This is strong pseudonymity, not Tor. Both parties need Enveloped — you can't E2E-encrypt to someone with no keys. See [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
-## Quick start
+## Quick start: one folder, nothing to install
 
-You need [Docker](https://docs.docker.com/get-docker/), a mailbox, and the address of a relay (a friend's, or [your own](docs/SELF-HOSTING.md#hosting-a-relay)).
+Download the folder for your computer, unpack it, and start it. No Docker, no email account, no other downloads.
+
+| | |
+|---|---|
+| Windows | [enveloped-windows.zip](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-windows.zip), then double-click `start.bat` |
+| Mac (Apple silicon) | [enveloped-mac-apple-silicon.tar.gz](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-mac-apple-silicon.tar.gz), then `sh start.sh` in Terminal |
+| Mac (Intel) | [enveloped-mac-intel.tar.gz](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-mac-intel.tar.gz), then `sh start.sh` in Terminal |
+| Linux | [x64](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-linux-x64.tar.gz) or [arm64](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-linux-arm64.tar.gz), then `./start.sh` |
+
+- **Try it alone:** add `--demo` to get two people on your own computer who can message each other.
+- **Chat with friends:** one person hosts, on an always-on computer with a domain. Everyone else starts the folder and types the host's relay address.
+- **Prefer Docker?** The same folder has `start-docker`.
+
+`START-HERE.txt` in the folder has the details. To build it yourself: `pnpm install && pnpm -r build && node bundle/build.mjs`.
+
+## With Docker, from this repository
+
+You need [Docker](https://docs.docker.com/get-docker/), and the address of a relay (a friend's, or [your own](docs/SELF-HOSTING.md#hosting-a-relay)).
 
 ```bash
 git clone https://github.com/DoviFeldman/claude-6 && cd claude-6
 docker compose up -d        # then open http://localhost:8787
 ```
 
-The setup wizard asks for a display name and passphrase, your mailbox, and the relay. It fills in the mail server settings for you where it can, and tests them before you continue. Then hit **Invite**, hand the invite to a friend over any channel you trust, and you're chatting.
+The setup wizard asks for a display name and passphrase, where to receive messages, and the relay. The built-in option needs no email account. If you use your own, it fills in the mail server settings where it can, and tests them. Then hit **Invite**, hand the invite to a friend over any channel you trust, and you're chatting.
 
 Your passphrase is also your login, and it cannot be recovered.
 
@@ -45,7 +62,7 @@ Your passphrase is also your login, and it cannot be recovered.
 - **Host a relay:** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md#hosting-a-relay)
 - **Without Docker** (Node 20+ and pnpm): `pnpm install && pnpm -r build && node packages/app/dist/server/index.js`
 
-Works with any standard mail server — your own (Maddy, Mailcow, Postfix…) or even a hosted mailbox, since it only ever stores ciphertext. See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
+Your own email account can be any standard mail server — your own (Maddy, Mailcow, Postfix…) or even a hosted mailbox, since it only ever stores ciphertext. See [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md).
 
 ## Verifying it works
 

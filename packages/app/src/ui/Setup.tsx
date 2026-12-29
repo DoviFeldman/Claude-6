@@ -11,10 +11,11 @@ import {
 
 interface Props {
   setupCodeRequired: boolean;
+  defaultRelayUrl: string;
   onDone: (state: AppState, identity: Identity) => void;
 }
 
-export function Setup({ setupCodeRequired, onDone }: Props) {
+export function Setup({ setupCodeRequired, defaultRelayUrl: suggestedRelay, onDone }: Props) {
   const [step, setStep] = useState(0);
   const [setupCode, setSetupCode] = useState('');
   const [name, setName] = useState('');
@@ -32,7 +33,9 @@ export function Setup({ setupCodeRequired, onDone }: Props) {
   const [testing, setTesting] = useState(false);
   /** Result for exactly the settings in `tested`; stale once a field changes. */
   const [result, setResult] = useState<{ tested: string; outcome: MailboxTestResult } | null>(null);
-  const [relayUrl, setRelayUrl] = useState('');
+  const [relayUrl, setRelayUrl] = useState(suggestedRelay);
+  /** Let the relay hold messages, instead of using an email account. */
+  const [builtIn, setBuiltIn] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -116,11 +119,14 @@ export function Setup({ setupCodeRequired, onDone }: Props) {
     setTimeout(async () => {
       try {
         const defaultRelayUrl = relayUrl.trim().replace(/\/+$/, '');
-        await checkRelay(defaultRelayUrl);
+        if (!/^https?:\/\//.test(defaultRelayUrl)) {
+          throw new Error('The relay address should start with https://');
+        }
+        await checkRelay(defaultRelayUrl, builtIn);
         const identity = generateIdentity();
         const { locked, loginKey } = lockIdentityWithLogin(identity, pin);
         await api.setup(
-          { profile: { name, defaultRelayUrl }, lockedIdentity: locked, loginKey, mailbox },
+          { profile: { name, defaultRelayUrl }, lockedIdentity: locked, loginKey, mailbox: builtIn ? null : mailbox },
           setupCode,
         );
         onDone(await api.state(), identity);
@@ -165,6 +171,33 @@ export function Setup({ setupCodeRequired, onDone }: Props) {
         )}
 
         {step === 1 && (
+          <>
+            <label className="check">
+              <input type="radio" name="delivery" checked={builtIn} onChange={() => setBuiltIn(true)} />
+              <span>
+                <strong>Built in</strong> — nothing to set up. Your relay holds your encrypted
+                messages until this app collects them.
+              </span>
+            </label>
+            <label className="check">
+              <input type="radio" name="delivery" checked={!builtIn} onChange={() => setBuiltIn(false)} />
+              <span>
+                <strong>My own email account</strong> — messages are delivered to a mailbox you
+                already have.
+              </span>
+            </label>
+            {builtIn && (
+              <div className="actions">
+                <button onClick={() => setStep(0)}>Back</button>
+                <button className="primary" onClick={() => setStep(2)}>
+                  Next
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {step === 1 && !builtIn && (
           <>
             <p className="hint">
               Your real mailbox. This address stays private — contacts only ever see your

@@ -49,6 +49,11 @@ operator sees your whole graph; run a relay for your own circle. Hiding the
 graph from the forwarder itself requires mixnets (Tor-grade machinery),
 which Enveloped deliberately trades away for simplicity and auditability.
 
+**What the built-in mailbox changes.**
+Without an email account, the relay never learns a real address, but it does
+see the IP address your app collects from, and holds your ciphertext until
+then. With your own email account it is the other way around.
+
 **Traffic metadata.**
 Timing, frequency, and approximate size of messages are visible to servers
 on the path, like any store-and-forward system. A global observer can do

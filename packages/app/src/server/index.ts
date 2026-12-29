@@ -7,6 +7,8 @@
  *                  localhost, otherwise random and printed below. "off"
  *                  disables it (only when nobody else can reach the port).
  *   APP_TRUST_PROXY=1            behind a reverse proxy that sets X-Forwarded-*
+ *   APP_DEFAULT_RELAY_URL        relay address to suggest during setup
+ *   APP_PICKUP_URL               reach the relay here when collecting messages
  *   APP_ALLOW_INSECURE_MAIL=1    accept self-signed or missing mail server TLS
  */
 import { randomBytes } from 'node:crypto';
@@ -38,6 +40,7 @@ const { app, bridge } = createAppServer({
   publicDir: join(here, '..', 'public'),
   setupCode,
   trustProxy: process.env.APP_TRUST_PROXY === '1',
+  defaultRelayUrl: process.env.APP_DEFAULT_RELAY_URL,
 });
 
 bridge.start();

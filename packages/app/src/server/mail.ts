@@ -16,6 +16,7 @@ import {
   WIRE_SUBJECT,
   keyFingerprint,
   parseWirePayload,
+  type HeldMessage,
   serializeWirePayload,
 } from '@enveloped/core';
 import type { AppDb } from './db.js';
@@ -29,6 +30,15 @@ export interface MailboxConfig {
   /** Accept self-signed certificates and unencrypted connections. Off unless the user opts in. */
   allowInsecure?: boolean;
 }
+
+/** No email account: the relay holds our messages until we collect them. */
+export interface PickupConfig {
+  /** The box address, used as the alias destination (see core/pickup). */
+  address: string;
+  pickup: { relayUrl: string; token: string };
+}
+
+export type DeliveryConfig = MailboxConfig | PickupConfig;
 
 export type BridgeNotify = (event: { type: 'message' | 'pending' | 'status' }) => void;
 
@@ -57,6 +67,7 @@ export class MailBridge {
   /** Identifies the current run loop; bumping it retires any older one. */
   private generation = 0;
   private running = false;
+  private pickupAbort: AbortController | null = null;
   private status: BridgeStatus = { state: 'idle' };
 
   constructor(
@@ -65,9 +76,9 @@ export class MailBridge {
     private log: (msg: string) => void = console.log,
   ) {}
 
-  private config(): MailboxConfig | null {
+  private config(): DeliveryConfig | null {
     const raw = this.db.getSetting('mailbox');
-    return raw ? (JSON.parse(raw) as MailboxConfig) : null;
+    return raw ? (JSON.parse(raw) as DeliveryConfig) : null;
   }
 
   getStatus(): BridgeStatus {
@@ -85,12 +96,14 @@ export class MailBridge {
     const cfg = this.config();
     if (!cfg) return;
     this.running = true;
-    void this.runLoop(cfg, ++this.generation);
+    const generation = ++this.generation;
+    void ('pickup' in cfg ? this.pickupLoop(cfg, generation) : this.runLoop(cfg, generation));
   }
 
   async stop(): Promise<void> {
     this.generation++;
     this.running = false;
+    this.pickupAbort?.abort();
     const c = this.client;
     this.client = null;
     if (c) {
@@ -154,11 +167,50 @@ export class MailBridge {
     }
   }
 
+  /** Collect from the relay, holding a request open so mail arrives at once. */
+  private async pickupLoop(cfg: PickupConfig, generation: number): Promise<void> {
+    const current = () => generation === this.generation;
+    // An all-in-one install reaches its own relay directly, not via the internet.
+    const base = process.env.APP_PICKUP_URL || cfg.pickup.relayUrl;
+    let ack: number[] = [];
+    while (current()) {
+      try {
+        if (this.status.state === 'idle') this.setStatus({ state: 'connecting' });
+        this.pickupAbort = new AbortController();
+        const res = await fetch(`${base}/api/pickup`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${cfg.pickup.token}`,
+            'content-type': 'application/json',
+          },
+          // First time, or after a failure: ask for an answer at once, so the
+          // status shown is right without waiting for the next message.
+          body: JSON.stringify({ ack, wait: this.status.state === 'connected' }),
+          signal: AbortSignal.any([this.pickupAbort.signal, AbortSignal.timeout(60_000)]),
+        });
+        if (!res.ok) throw new Error(`the relay answered ${res.status}`);
+        const { messages } = (await res.json()) as { messages: HeldMessage[] };
+        if (!current()) return;
+        this.setStatus({ state: 'connected' });
+        // Only acknowledged next time round, once safely stored.
+        for (const m of messages) this.file(m.payload, m.alias || null, m.messageId);
+        ack = messages.map((m) => m.id);
+      } catch (err) {
+        if (!current()) return;
+        const cause = (err as { cause?: { code?: string } }).cause?.code;
+        const error = `Could not reach the relay at ${cfg.pickup.relayUrl} (${cause ?? (err as Error).message}).`;
+        this.log(`[bridge] ${error}`);
+        this.setStatus({ state: 'error', error });
+        await new Promise((r) => setTimeout(r, RETRY_MS));
+      }
+    }
+  }
+
   /** Process every message newer than the last seen UID. */
   async sweep(): Promise<void> {
     const client = this.client;
     const cfg = this.config();
-    if (!client || !cfg) return;
+    if (!client || !cfg || 'pickup' in cfg) return;
     const lock = await client.getMailboxLock('INBOX');
     try {
       // Read the cursor only once we hold the lock: overlapping sweeps would
@@ -216,9 +268,18 @@ export class MailBridge {
   async ingest(raw: Buffer | string): Promise<void> {
     const parsed = await simpleParser(raw);
     if (!parsed.headers.has(WIRE_HEADER.toLowerCase())) return;
-    const payload = parseWirePayload(parsed.text ?? '');
+    const aliasHeader = parsed.headers.get(ALIAS_HEADER);
+    this.file(
+      parsed.text ?? '',
+      typeof aliasHeader === 'string' ? aliasHeader : null,
+      parsed.messageId ?? null,
+    );
+  }
+
+  /** Put one Enveloped payload where it belongs. */
+  private file(text: string, receivedAlias: string | null, messageId: string | null): void {
+    const payload = parseWirePayload(text);
     if (!payload) return;
-    const messageId = parsed.messageId ?? null;
 
     const contact = this.db
       .listContacts()
@@ -226,8 +287,6 @@ export class MailBridge {
     if (payload.senderKey) {
       // A handshake. Once its sender is a contact it has done its job.
       if (contact) return;
-      const aliasHeader = parsed.headers.get(ALIAS_HEADER);
-      const receivedAlias = typeof aliasHeader === 'string' ? aliasHeader : null;
       if (this.db.insertPending(serializeWirePayload(payload), receivedAlias, messageId)) {
         this.notify({ type: 'pending' });
       }
@@ -255,6 +314,7 @@ export class MailBridge {
   async sendDirect(opts: { to: string; payload: string; inReplyTo?: string }): Promise<void> {
     const cfg = this.config();
     if (!cfg) throw new Error('mailbox not configured');
+    if ('pickup' in cfg) throw new Error('sending without a relay needs an email account');
     const transport = nodemailer.createTransport(smtpOptions(cfg));
     try {
       await transport.sendMail({

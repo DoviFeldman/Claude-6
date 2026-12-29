@@ -10,8 +10,9 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import type { AppDb, ContactRow } from './db.js';
-import { keyFingerprint } from '@enveloped/core';
-import { MailBridge, type MailboxConfig } from './mail.js';
+import { randomBytes } from 'node:crypto';
+import { keyFingerprint, pickupAddress } from '@enveloped/core';
+import { MailBridge, type DeliveryConfig, type MailboxConfig } from './mail.js';
 import { Auth, isLoginKey } from './auth.js';
 import { testMailbox } from './connection.js';
 import { discoverMailbox } from './discover.js';
@@ -26,6 +27,8 @@ export interface AppServerConfig {
   setupCode?: string | null;
   /** Trust X-Forwarded-* from the reverse proxy in front of us. */
   trustProxy?: boolean;
+  /** Relay address to suggest during setup. */
+  defaultRelayUrl?: string;
 }
 
 /** Reachable without a session. Everything else under /api/ needs one. */
@@ -137,6 +140,7 @@ export function createAppServer(config: AppServerConfig): {
         authenticated,
         setupCodeRequired: !setup && auth.setupCodeRequired,
         loginUpgrade,
+        defaultRelayUrl: setup ? null : (config.defaultRelayUrl ?? null),
         kdf: lockedIdentity && {
           salt: lockedIdentity.salt,
           t: lockedIdentity.t,
@@ -160,7 +164,7 @@ export function createAppServer(config: AppServerConfig): {
       kdf: null,
       lockedIdentity,
       profile: profile ? JSON.parse(profile) : null,
-      mailboxAddress: mailboxRaw ? (JSON.parse(mailboxRaw) as MailboxConfig).address : null,
+      mailboxAddress: mailboxRaw ? (JSON.parse(mailboxRaw) as DeliveryConfig).address : null,
       mail: bridge.getStatus(),
     };
   });
@@ -183,14 +187,26 @@ export function createAppServer(config: AppServerConfig): {
       typeof body.profile?.name !== 'string' ||
       !isLockedIdentity(body.lockedIdentity) ||
       !isLoginKey(body.loginKey) ||
-      !isMailbox(body.mailbox)
+      !(body.mailbox === null || isMailbox(body.mailbox))
     ) {
       return reply
         .code(400)
         .send({ error: 'profile.name, lockedIdentity, loginKey, mailbox required' });
     }
+    // No mailbox given: have the relay hold our messages instead.
+    let delivery: DeliveryConfig;
+    if (body.mailbox) {
+      delivery = body.mailbox;
+    } else {
+      const relayUrl = body.profile.defaultRelayUrl;
+      if (typeof relayUrl !== 'string' || !/^https?:\/\//.test(relayUrl)) {
+        return reply.code(400).send({ error: 'relay URL required' });
+      }
+      const token = randomBytes(32).toString('base64url');
+      delivery = { address: pickupAddress(token), pickup: { relayUrl, token } };
+    }
     db.setSetting('profile', JSON.stringify(body.profile));
-    db.setSetting('mailbox', JSON.stringify(body.mailbox));
+    db.setSetting('mailbox', JSON.stringify(delivery));
     auth.enableLogin(body.loginKey);
     // Last, because this is what marks the instance as set up.
     db.setSetting('lockedIdentity', JSON.stringify(body.lockedIdentity));

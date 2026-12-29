@@ -19,6 +19,7 @@ import {
 } from '@enveloped/core';
 import type { RelayDb } from './db.js';
 import type { Deliver } from './deliver.js';
+import { registerPickup } from './pickup.js';
 
 export interface RelayConfig {
   domain: string;
@@ -67,7 +68,9 @@ export function createRelayApp(config: RelayConfig): FastifyInstance {
     }
   });
 
-  app.get('/healthz', async () => ({ ok: true, domain }));
+  app.get('/healthz', async () => ({ ok: true, domain, pickup: true }));
+
+  registerPickup(app, db);
 
   app.post('/api/aliases', async (req, reply) => {
     const auth = await authenticate(req as RawBodyRequest);
