@@ -6,10 +6,10 @@ server from scratch — the app speaks standard IMAP/SMTP to any mailbox.
 
 ## Everything in one folder
 
-The [all-in-one download](../README.md#quick-start-one-folder-nothing-to-install)
-contains the app, the relay and an HTTPS server. Fill in a domain and it hosts
-all three on that one domain; leave it empty and it runs only your app. The
-rest of this guide is for running the parts separately.
+The [all-in-one download](../README.md#quick-start-your-own-server-in-one-folder)
+contains the app, the relay (which is the mail server) and an HTTPS server, and
+runs all three on one domain. The rest of this guide is for running the parts
+separately.
 
 ## Hosting your app
 
@@ -154,7 +154,7 @@ built-in mailbox, encrypted messages until they are collected (at most 60 days,
 the alias table as sensitive — it *is* the alias→mailbox mapping (see
 THREAT-MODEL.md).
 
-## The full local demo
+## The Docker end-to-end test
 
 ```bash
 deploy/e2e/run-e2e.sh

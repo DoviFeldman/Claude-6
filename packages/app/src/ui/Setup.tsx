@@ -175,8 +175,8 @@ export function Setup({ setupCodeRequired, defaultRelayUrl: suggestedRelay, onDo
             <label className="check">
               <input type="radio" name="delivery" checked={builtIn} onChange={() => setBuiltIn(true)} />
               <span>
-                <strong>Built in</strong> — nothing to set up. Your relay holds your encrypted
-                messages until this app collects them.
+                <strong>Built-in mail server</strong> — nothing to set up. Your relay sends and
+                receives the email itself, so you don't need an account anywhere else.
               </span>
             </label>
             <label className="check">

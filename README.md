@@ -28,22 +28,22 @@ Email is the only messaging substrate that is truly federated, self-hostable, an
 - **Your domain**: aliases live on the relay's neutral domain, never on your own — a self-hoster's domain is a name tag, so it stays out of every message.
 - **What we don't claim**: the relay operator can see which alias forwards to which real address (choose relays you trust, spread contacts across several, or host one for your circle). Email metadata (timing, sizes) exists like in any store-and-forward system. This is strong pseudonymity, not Tor. Both parties need Enveloped — you can't E2E-encrypt to someone with no keys. See [docs/THREAT-MODEL.md](docs/THREAT-MODEL.md).
 
-## Quick start: one folder, nothing to install
+## Quick start: your own server in one folder
 
-Download the folder for your computer, unpack it, and start it. No Docker, no email account, no other downloads.
+One download with everything in it: the chat app, a real mail server, and automatic HTTPS. It sends and receives email itself, so you don't need Gmail or any other mail account.
 
-| | |
-|---|---|
-| Windows | [enveloped-windows.zip](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-windows.zip), then double-click `start.bat` |
-| Mac (Apple silicon) | [enveloped-mac-apple-silicon.tar.gz](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-mac-apple-silicon.tar.gz), then `sh start.sh` in Terminal |
-| Mac (Intel) | [enveloped-mac-intel.tar.gz](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-mac-intel.tar.gz), then `sh start.sh` in Terminal |
-| Linux | [x64](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-linux-x64.tar.gz) or [arm64](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-linux-arm64.tar.gz), then `./start.sh` |
+You need a server that is always on with a public IP address, a domain or subdomain, and ports 25, 80 and 443 open (many hosting companies open outgoing port 25 only when asked). On the server:
 
-- **Try it alone:** add `--demo` to get two people on your own computer who can message each other.
-- **Chat with friends:** one person hosts, on an always-on computer with a domain. Everyone else starts the folder and types the host's relay address.
-- **Prefer Docker?** The same folder has `start-docker`.
+```bash
+curl -L https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-linux-x64.tar.gz | tar xz
+cd enveloped && sudo ./start.sh
+```
 
-`START-HERE.txt` in the folder has the details. To build it yourself: `pnpm install && pnpm -r build && node bundle/build.mjs`.
+Type your domain, add the DNS records it lists, and open your site. It checks the records for you and keeps running after reboots.
+
+Everyone runs their own server, and the servers email each other the encrypted messages. Other downloads: [Linux on ARM](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-linux-arm64.tar.gz), [Windows](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-windows.zip), [Mac (Apple silicon)](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-mac-apple-silicon.tar.gz), [Mac (Intel)](https://github.com/DoviFeldman/claude-6/releases/latest/download/enveloped-mac-intel.tar.gz). `START-HERE.txt` in the folder has the details, including how to use Docker instead.
+
+To build it yourself: `pnpm install && pnpm -r build && node bundle/build.mjs`.
 
 ## With Docker, from this repository
 

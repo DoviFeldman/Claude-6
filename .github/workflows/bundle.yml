@@ -1,4 +1,5 @@
-# The all-in-one folder: built and tried out on every platform. Pushing a
+# The all-in-one folder: built on every platform, where two
+# copies then have to email each other. Pushing a
 # version tag publishes the downloads as a GitHub release.
 name: All-in-one folder
 on:
@@ -29,6 +30,16 @@ jobs:
       - run: pnpm -r build
       - run: node bundle/build.mjs
       - run: node bundle/smoke.mjs out/enveloped
+      - name: Install as a background service
+        if: runner.os == 'Linux'
+        run: |
+          (sleep 3; echo test.localhost; sleep 15; echo s; sleep 2; echo y; sleep 15) |
+            sudo script -qec "$PWD/out/enveloped/start.sh" /dev/null
+          systemctl is-enabled enveloped
+          sudo systemctl restart enveloped
+          sleep 5
+          curl -fsk --retry 5 --retry-all-errors --resolve test.localhost:443:127.0.0.1 https://test.localhost/healthz
+          sudo systemctl disable --now enveloped
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}

@@ -1,41 +1,44 @@
-ENVELOPED - private messaging
-=============================
+ENVELOPED - your own private chat and mail server
+=================================================
 
-Everything is in this folder. Nothing to install, no email account needed.
+Everything is in this folder: the chat app, a mail server and HTTPS.
+No Gmail or other mail account is needed. This server sends and receives the
+email itself.
+
+YOU NEED
+  - A server that is always on, with a public IP address
+  - A domain or subdomain you control, like chat.example.com
+  - Ports 25, 80 and 443 open in the firewall, and nothing else using them.
+    Many hosting companies block outgoing port 25 until you ask them.
 
 START
-  Windows:  double-click start.bat
-            (if Windows warns you: More info > Run anyway)
+  Linux:    sudo ./start.sh
   Mac:      open Terminal, type "sh " (with the space), drag start.sh into
             the window, press Enter
-  Linux:    ./start.sh
+  Windows:  double-click start.bat
+            (if Windows warns you: More info > Run anyway)
 
-  Your browser opens by itself. Pick a name and a passphrase.
-  The passphrase cannot be recovered, so write it down somewhere safe.
+  1. Type your domain.
+  2. Add the DNS records it lists. Press Enter to check them again.
+  3. Open https://your-domain and enter the setup code it shows.
 
-JUST TRYING IT?
-  Add --demo to the command above. You get two people on this one computer
-  who can message each other.  On Windows, in this folder:  start.bat --demo
+  Your passphrase cannot be recovered, so write it down somewhere safe.
+  On most Linux servers it offers to keep running after you log out and after
+  reboots. On Windows and Mac, keep the window open.
 
-CHATTING WITH FRIENDS
-  One person hosts. Everybody else just starts this folder, presses Enter at
-  the domain question, and types the host's relay address.
+CHATTING
+  The other person sets up their own server the same way. Send them an invite
+  from your chat page. Your servers then email each other, encrypted.
 
-HOSTING FOR YOUR FRIENDS
-  You need a computer that is always on and reachable from the internet (a
-  small rented server is easiest) and a domain name pointing to it, with
-  ports 25, 80 and 443 open. This is the one thing no folder can include.
-  Start it, type your domain, and it lists the DNS records to add.
-  On Linux, hosting without Docker needs:  sudo ./start.sh
-
-  Only share your relay address with people you trust.
+IF PORT 25 STAYS BLOCKED
+  Put a mail provider in settings.txt, after RELAY_SMTP_URL=, and restart.
+  Incoming port 25 still has to be open.
 
 WITH DOCKER INSTEAD
-  Run start-docker.sh or start-docker.bat. It downloads the Docker image,
-  keeps running in the background, and starts again after a reboot. It keeps
-  its own separate messages, so choose one way and stay with it.
+  Run start-docker.sh or start-docker.bat. It downloads the Docker images. It
+  keeps its own separate messages, so choose one way and stay with it.
 
 YOUR DATA
-  Everything is in the "data" folder. To back up or move to another computer,
-  stop Enveloped and copy it. To update, download the new folder and move
-  "data" and "settings.txt" into it.
+  Everything is in the "data" folder and settings.txt. To back up or move,
+  stop Enveloped and copy both. To update, stop it, download the new folder,
+  and move both into it.

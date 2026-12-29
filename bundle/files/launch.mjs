@@ -1,10 +1,8 @@
 /**
- * Starts everything in this folder. See START-HERE.txt.
- *   (no option)   normal start; asks one question the first time
- *   --demo        two people and a relay on this computer, to try it out
- *   --no-open     don't open the browser
+ * Sets up and runs everything in this folder. See START-HERE.txt.
+ * --service is how the background service on Linux calls it.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -15,9 +13,21 @@ import { fileURLToPath } from 'node:url';
 const files = dirname(fileURLToPath(import.meta.url));
 const root = dirname(files);
 const settingsFile = join(root, 'settings.txt');
-const demo = process.argv.includes('--demo');
-const data = join(root, 'data', demo ? 'demo' : '');
+const service = process.argv.includes('--service');
+const interactive = Boolean(process.stdin.isTTY) && !service;
+const data = join(root, 'data');
+const UNIT = '/etc/systemd/system/enveloped.service';
 const exe = process.platform === 'win32' ? '.exe' : '';
+
+// Only automated tests change these: mail and certificates need the real ports.
+const port = (name, normal) => Number(process.env[name] || normal);
+const smtpPort = port('SMTP_PORT', 25);
+const httpPort = port('HTTP_PORT', 80);
+const httpsPort = port('HTTPS_PORT', 443);
+const appPort = port('APP_PORT', 8787);
+const relayPort = port('RELAY_PORT', 8825);
+const RELAY = `http://127.0.0.1:${relayPort}`;
+const APP = `http://127.0.0.1:${appPort}`;
 
 const children = new Set();
 let stopping = false;
@@ -67,11 +77,11 @@ async function requirePorts(ports, host) {
   for (const port of ports) {
     const problem = await portProblem(port, host);
     if (problem === 'EACCES') {
-      fail(`Hosting needs port ${port}, which only an administrator may open.\nRun it like this instead:  sudo ./start.sh`);
+      fail(`A mail server needs port ${port}, which only an administrator may open.\nRun it like this instead:  sudo ./start.sh`);
       return false;
     }
     if (problem) {
-      fail(`Port ${port} is already in use (${problem}). Is Enveloped already running, or another server?`);
+      fail(`Port ${port} is already in use (${problem}). Is Enveloped already running, or another mail or web server?`);
       return false;
     }
   }
@@ -87,25 +97,54 @@ function readSettings() {
   return settings;
 }
 
+async function ask(question) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  rl.on('SIGINT', () => {
+    rl.close();
+    stop(0);
+  });
+  const answer = await rl.question(question);
+  rl.close();
+  return answer.trim();
+}
+
+const cleanDomain = (s) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+const isDomain = (s) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(s);
+
 async function firstRun() {
   let domain = '';
-  if (process.stdin.isTTY) {
-    const rl = createInterface({ input: process.stdin, output: process.stdout });
+  if (interactive) {
     console.log(`
 Welcome to Enveloped!
 
-  Joining a friend who already hosts it?  Just press Enter.
-  Hosting it for yourself and friends?    Type the domain that points to
-                                          this computer, like chat.example.com
+This sets up your own private chat and mail server. All it needs is a domain
+or subdomain that you control, like chat.example.com.
 `);
-    domain = (await rl.question('Domain (or Enter to skip): ')).trim();
-    rl.close();
+    while (!isDomain(domain)) domain = cleanDomain(await ask('Your domain: '));
   }
-  domain = domain.replace(/^https?:\/\//, '').replace(/\/.*$/, '').toLowerCase();
   writeFileSync(
     settingsFile,
-    `# Fill in DOMAIN only on the computer that hosts Enveloped for everyone.\n# Restart after changing this file.\nDOMAIN=${domain}\n`,
+    `# Restart after changing this file.
+
+# The domain of this server.
+DOMAIN=${domain}
+
+# Only if your hosting company blocks outgoing port 25: send through a mail
+# provider instead, like smtp://user:password@smtp.example.com:587
+RELAY_SMTP_URL=
+`,
+    { mode: 0o600 },
   );
+}
+
+/** Creates the DKIM key the relay signs with, and checks DNS. */
+function checkDns(env) {
+  return new Promise((resolve) => {
+    spawn(process.execPath, [join(files, 'relay/setup-dns.mjs')], {
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'inherit', 'inherit'],
+    }).on('exit', (code) => resolve(code === 0));
+  });
 }
 
 async function waitFor(url) {
@@ -116,108 +155,115 @@ async function waitFor(url) {
   return false;
 }
 
-function openBrowser(url) {
-  if (process.argv.includes('--no-open')) return;
-  const [cmd, args] =
-    process.platform === 'win32'
-      ? ['cmd', ['/c', 'start', '', url]]
-      : process.platform === 'darwin'
-        ? ['open', [url]]
-        : ['xdg-open', [url]];
-  spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => undefined).unref();
+async function announce(domain) {
+  const up = await Promise.all([waitFor(`${APP}/healthz`), waitFor(`${RELAY}/healthz`)]);
+  if (!up.every(Boolean)) return false;
+  const { setup } = await (await fetch(`${APP}/api/state`)).json();
+  const line = '='.repeat(64);
+  console.log(`
+${line}
+Enveloped is running:  ${publicUrl(domain)}
+${setup ? '' : `\nOpen it and enter this one-time setup code:  ${setupCode()}\n`}${line}
+`);
+  return true;
 }
 
-const RELAY = 'http://127.0.0.1:8825';
-const banner = (text) => console.log(`\n${'='.repeat(64)}\n${text}\n${'='.repeat(64)}\n`);
+const publicUrl = (domain) => `https://${domain}${httpsPort === 443 ? '' : `:${httpsPort}`}`;
 
-async function startDemo() {
-  if (!(await requirePorts([2525, 8825, 8787, 8788], '127.0.0.1'))) return;
-  runNode('relay', 'relay/index.mjs', {
-    RELAY_DOMAIN: 'demo.test',
-    RELAY_HTTP_HOST: '127.0.0.1',
-    RELAY_DATA_DIR: join(data, 'relay'),
-  });
-  for (const [person, port] of [['one', '8787'], ['two', '8788']]) {
-    runNode(`app ${person}`, 'app/server/index.mjs', {
-      APP_PORT: port,
-      APP_DATA_DIR: join(data, `person-${person}`),
-      APP_DEFAULT_RELAY_URL: RELAY,
-    });
+/** Kept in a file so it stays the same until setup is finished. */
+function setupCode() {
+  const file = join(data, 'setup-code.txt');
+  if (!existsSync(file)) writeFileSync(file, randomBytes(5).toString('hex'), { mode: 0o600 });
+  return readFileSync(file, 'utf8').trim();
+}
+
+/** Keep running after logout and reboots. */
+async function installService(domain) {
+  const quote = (path) => `"${path.replace(/%/g, '%%').replace(/(["\\])/g, '\\$1')}"`;
+  writeFileSync(
+    UNIT,
+    `[Unit]
+Description=Enveloped private chat and mail server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=${quote(process.execPath)} ${quote(join(files, 'launch.mjs'))} --service
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+`,
+  );
+  for (const args of [['daemon-reload'], ['enable', 'enveloped'], ['restart', 'enveloped']]) {
+    if (spawnSync('systemctl', args, { stdio: 'inherit' }).status !== 0) {
+      return fail(`systemctl ${args.join(' ')} failed.`);
+    }
   }
-  const up = await Promise.all([RELAY, 'http://127.0.0.1:8787', 'http://127.0.0.1:8788'].map((u) => waitFor(`${u}/healthz`)));
-  if (!up.every(Boolean)) return;
-  banner(`Demo is running, only on this computer.
-
-  Person one:  http://localhost:8787
-  Person two:  http://localhost:8788
-
-Set up both, then invite one from the other. Press Ctrl+C to stop.`);
-  openBrowser('http://localhost:8787');
-  openBrowser('http://localhost:8788');
+  if (!(await announce(domain))) return fail('It did not start. See why with:  sudo journalctl -u enveloped');
+  console.log(`It keeps running after you log out and after reboots.
+  Stop:     sudo systemctl stop enveloped
+  Restart:  sudo systemctl restart enveloped
+  Logs:     sudo journalctl -u enveloped
+  Remove:   sudo systemctl disable --now enveloped
+`);
 }
 
-async function startJoined(settings) {
-  const port = settings.APP_PORT || '8787';
-  if (!(await requirePorts([Number(port)], '127.0.0.1'))) return;
-  runNode('app', 'app/server/index.mjs', { APP_PORT: port, APP_DATA_DIR: data });
-  const url = `http://localhost:${port}`;
-  if (!(await waitFor(`http://127.0.0.1:${port}/healthz`))) return;
-  banner(`Enveloped is running:  ${url}
-
-Keep this window open while you use it. Press Ctrl+C to stop.`);
-  openBrowser(url);
-}
-
-async function startHosting(domain) {
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(domain)) return fail(`"${domain}" in settings.txt is not a domain name.`);
-  if (!(await requirePorts([25, 80, 443], '0.0.0.0')) || !(await requirePorts([8787, 8825], '127.0.0.1'))) return;
-  const relayEnv = {
-    RELAY_DOMAIN: domain,
-    RELAY_HTTP_HOST: '127.0.0.1',
-    RELAY_SMTP_PORT: '25',
-    RELAY_DATA_DIR: join(data, 'relay'),
-  };
-  // Creates the DKIM key the relay signs with, and shows what DNS still needs.
-  await new Promise((resolve) => {
-    spawn(process.execPath, [join(files, 'relay/setup-dns.mjs')], {
-      env: { ...process.env, ...relayEnv },
-      stdio: 'inherit',
-    }).on('exit', resolve);
-  });
-  if (stopping) return;
-  const fresh = !existsSync(join(data, 'app.sqlite'));
-  const setupCode = randomBytes(5).toString('hex');
-  runNode('relay', 'relay/index.mjs', relayEnv);
+function startParts(domain, relayEnv) {
+  runNode('mail server', 'relay/index.mjs', relayEnv);
   runNode('app', 'app/server/index.mjs', {
+    APP_PORT: String(appPort),
     APP_DATA_DIR: data,
-    APP_SETUP_CODE: setupCode,
+    APP_SETUP_CODE: setupCode(),
     APP_TRUST_PROXY: '1',
-    APP_DEFAULT_RELAY_URL: `https://${domain}`,
+    APP_DEFAULT_RELAY_URL: publicUrl(domain),
     APP_PICKUP_URL: RELAY,
   });
   run('web server', join(files, `caddy${exe}`), ['run', '--config', join(files, 'Caddyfile'), '--adapter', 'caddyfile'], {
     DOMAIN: domain,
-    APP_UPSTREAM: '127.0.0.1:8787',
-    RELAY_UPSTREAM: '127.0.0.1:8825',
+    HTTP_PORT: String(httpPort),
+    HTTPS_PORT: String(httpsPort),
+    APP_UPSTREAM: `127.0.0.1:${appPort}`,
+    RELAY_UPSTREAM: `127.0.0.1:${relayPort}`,
     XDG_DATA_HOME: data,
     XDG_CONFIG_HOME: data,
   });
-  const up = await Promise.all([waitFor('http://127.0.0.1:8787/healthz'), waitFor(`${RELAY}/healthz`)]);
-  if (!up.every(Boolean)) return;
-  banner(`Enveloped is running:  https://${domain}
-${fresh ? `\nYour one-time setup code:  ${setupCode}\n` : ''}
-Friends run this same folder on their own computer, press Enter at the
-domain question, and enter this relay address:  https://${domain}
-
-If any line above is marked with a cross, fix that DNS record first.
-Press Ctrl+C to stop.`);
 }
 
-mkdirSync(data, { recursive: true });
-if (demo) {
-  await startDemo();
-} else {
+async function main() {
+  // Before any questions, so nobody answers them only to be told to use sudo.
+  if (!(await requirePorts([smtpPort, httpPort, httpsPort], '0.0.0.0'))) return;
+  if (!(await requirePorts([appPort, relayPort], '127.0.0.1'))) return;
+  mkdirSync(data, { recursive: true });
   if (!existsSync(settingsFile)) await firstRun();
   const settings = readSettings();
-  await (settings.DOMAIN ? startHosting(settings.DOMAIN.toLowerCase()) : startJoined(settings));
+  const domain = cleanDomain(settings.DOMAIN ?? '');
+  if (!isDomain(domain)) return fail('Put your domain in settings.txt, after DOMAIN=, then start again.');
+
+  const relayEnv = {
+    RELAY_DOMAIN: domain,
+    RELAY_HTTP_HOST: '127.0.0.1',
+    RELAY_HTTP_PORT: String(relayPort),
+    RELAY_SMTP_PORT: String(smtpPort),
+    RELAY_DATA_DIR: join(data, 'relay'),
+    ...(settings.RELAY_SMTP_URL ? { RELAY_SMTP_URL: settings.RELAY_SMTP_URL } : {}),
+  };
+  if (!service) {
+    console.log('\nAdd these DNS records where you manage your domain.\n');
+    while (!(await checkDns(relayEnv)) && interactive && !stopping) {
+      const answer = await ask('\nPress Enter to check again, or type s to start anyway: ');
+      if (/^s/i.test(answer)) break;
+      console.log('');
+    }
+  }
+  if (stopping) return;
+  if (interactive && process.getuid?.() === 0 && existsSync('/run/systemd/system')) {
+    const answer = await ask('\nKeep it running in the background, also after reboots? [Y/n] ');
+    if (!/^n/i.test(answer)) return installService(domain);
+  }
+  startParts(domain, relayEnv);
+  if (await announce(domain)) console.log('Keep this window open. Press Ctrl+C to stop.\n');
 }
+
+await main();

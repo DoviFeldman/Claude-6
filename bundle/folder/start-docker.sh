@@ -3,22 +3,15 @@
 set -e
 cd "$(dirname "$0")"
 if [ ! -f settings.txt ]; then
-  echo "Joining a friend who already hosts it? Just press Enter."
-  echo "Hosting it for others? Type the domain that points to this computer."
-  printf "Domain (or Enter to skip): "
-  read -r domain || true
-  echo "DOMAIN=$domain" > settings.txt
+  printf "Your domain, like chat.example.com: "
+  read -r domain
+  [ -n "$domain" ] || { echo "A domain is needed."; exit 1; }
+  (umask 077; printf 'DOMAIN=%s\n# Only if outgoing port 25 is blocked: smtp://user:password@smtp.example.com:587\nRELAY_SMTP_URL=\n' "$domain" > settings.txt)
 fi
 domain=$(sed -n 's/^DOMAIN=//p' settings.txt | tr -d ' \r')
-compose="docker compose --env-file settings.txt -f docker-compose.yml"
-if [ -z "$domain" ]; then
-  $compose up -d --wait
-  echo "Enveloped is running: http://localhost:8787"
-else
-  compose="$compose -f docker-compose.host.yml"
-  $compose run --rm --no-deps relay node packages/relay/dist/setup-dns.js || true
-  $compose up -d --wait
-  echo "Enveloped is running: https://$domain"
-  $compose logs app | grep "setup code" || true
-  echo "Friends use this relay address: https://$domain"
-fi
+compose="docker compose --env-file settings.txt"
+echo "Add these DNS records where you manage your domain. Run this again to re-check."
+$compose run --rm --no-deps relay node packages/relay/dist/setup-dns.js || true
+$compose up -d --wait
+echo "Enveloped is running: https://$domain"
+$compose logs app | grep "setup code" || true

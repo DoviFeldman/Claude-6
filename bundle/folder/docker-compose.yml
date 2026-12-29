@@ -4,15 +4,41 @@ services:
   app:
     image: ghcr.io/dovifeldman/claude-6:latest
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:8787:8787"
     environment:
-      APP_SETUP_CODE: "off"
+      APP_TRUST_PROXY: "1"
+      APP_DEFAULT_RELAY_URL: https://${DOMAIN}
+      APP_PICKUP_URL: http://relay:8825
     volumes:
       - app-data:/data
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
       interval: 5s
       timeout: 5s
+  relay:
+    image: ghcr.io/dovifeldman/claude-6:latest
+    command: node packages/relay/dist/index.js
+    restart: unless-stopped
+    ports:
+      - "25:2525"
+    environment:
+      RELAY_DOMAIN: ${DOMAIN}
+      RELAY_SMTP_URL: ${RELAY_SMTP_URL:-}
+    volumes:
+      - relay-data:/data
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN}
+      APP_UPSTREAM: app:8787
+      RELAY_UPSTREAM: relay:8825
+    volumes:
+      - ./files/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
 volumes:
   app-data:
+  relay-data:
+  caddy-data:

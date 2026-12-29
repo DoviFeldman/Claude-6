@@ -1,7 +1,12 @@
-# HTTPS for the hosting computer: one domain for both the app and the relay.
+# HTTPS: one domain for both the app and the mail server's API.
 {
 	admin off
+	http_port {$HTTP_PORT:80}
+	https_port {$HTTPS_PORT:443}
 	skip_install_trust
+	log {
+		level WARN
+	}
 }
 
 {$DOMAIN} {
